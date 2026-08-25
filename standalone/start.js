@@ -9,6 +9,8 @@
 
 const fs = require('node:fs')
 const path = require('node:path')
+const os = require('node:os')
+const { spawn } = require('node:child_process')
 const { startProvider } = require('./oidc-provider')
 const { startDatabase } = require('./db')
 
@@ -16,8 +18,35 @@ const authPort = parseInt(process.env.STIGMAN_STANDALONE_AUTH_PORT) || 54001
 
 function findMysqlDir () {
   if (process.env.STIGMAN_STANDALONE_MYSQL_DIR) return process.env.STIGMAN_STANDALONE_MYSQL_DIR
-  const bundled = path.join(__dirname, '../mysql')
-  return fs.existsSync(bundled) ? bundled : null
+  // repo layout: <root>/mysql ; bundle layout: <bundle>/mysql beside <bundle>/app
+  for (const candidate of [path.join(__dirname, '../mysql'), path.join(__dirname, '../../mysql')]) {
+    if (fs.existsSync(candidate)) return candidate
+  }
+  return null
+}
+
+// after the API comes up, open the user's default browser (best effort)
+function openBrowserWhenReady (url) {
+  if (process.env.STIGMAN_STANDALONE_OPEN_BROWSER === 'false') return
+  const deadline = Date.now() + 120000
+  const timer = setInterval(async () => {
+    if (Date.now() > deadline) return clearInterval(timer)
+    try {
+      const res = await fetch(`${url}/api/op/definition`, { method: 'HEAD' })
+      if (!res.ok) return
+    }
+    catch {
+      return
+    }
+    clearInterval(timer)
+    console.log(`[standalone] ready -- ${url}`)
+    const platform = os.platform()
+    const [cmd, args] = platform === 'win32'
+      ? ['cmd', ['/c', 'start', '', url]]
+      : platform === 'darwin' ? ['open', [url]] : ['xdg-open', [url]]
+    spawn(cmd, args, { stdio: 'ignore', detached: true }).on('error', () => {}).unref()
+  }, 1000)
+  timer.unref()
 }
 
 async function main () {
@@ -45,6 +74,7 @@ async function main () {
   process.env.STIGMAN_OIDC_PROVIDER = issuer
   // standalone posture: loopback only, unless deliberately overridden
   process.env.STIGMAN_API_ADDRESS ??= '127.0.0.1'
+  openBrowserWhenReady(`http://localhost:${process.env.STIGMAN_API_PORT || 54000}`)
   require(path.join(__dirname, '../api/source/index.js'))
 }
 
