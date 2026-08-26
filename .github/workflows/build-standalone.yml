@@ -58,6 +58,21 @@ jobs:
       - name: Assemble bundle
         run: ./standalone/package.sh /tmp/mysql-dist
 
+      - name: Fetch Windows distributions
+        run: |
+          curl -fsSL -o /tmp/mysql-win.zip \
+            https://dev.mysql.com/get/Downloads/MySQL-8.4/mysql-${MYSQL_VERSION}-winx64.zip
+          unzip -q /tmp/mysql-win.zip -d /tmp/mysql-win
+          NODE_V=$(node --version)
+          curl -fsSL -o /tmp/node-win.zip \
+            https://nodejs.org/dist/${NODE_V}/node-${NODE_V}-win-x64.zip
+          unzip -q /tmp/node-win.zip -d /tmp/node-win
+          echo "MYSQL_WIN_DIR=/tmp/mysql-win/mysql-${MYSQL_VERSION}-winx64" >> $GITHUB_ENV
+          echo "NODE_WIN_DIR=/tmp/node-win/node-${NODE_V}-win-x64" >> $GITHUB_ENV
+
+      - name: Assemble Windows bundle
+        run: ./standalone/package-win.sh "$MYSQL_WIN_DIR" "$NODE_WIN_DIR"
+
       - name: Smoke test bundle
         run: |
           mkdir -p /tmp/smoke && cd /tmp/smoke
@@ -83,3 +98,48 @@ jobs:
           name: stig-manager-standalone-linux-x64
           path: ./standalone/dist/stig-manager-standalone-linux-x64.tar.gz
           if-no-files-found: error
+
+      - name: Upload Windows bundle
+        uses: actions/upload-artifact@v4
+        with:
+          name: stig-manager-standalone-win-x64
+          path: ./standalone/dist/stig-manager-standalone-win-x64.zip
+          if-no-files-found: error
+
+  smoke-test-windows:
+    name: Smoke test Windows bundle
+    needs: build-standalone-linux
+    runs-on: windows-latest
+    steps:
+      - name: Download Windows bundle
+        uses: actions/download-artifact@v4
+        with:
+          name: stig-manager-standalone-win-x64
+
+      - name: Smoke test bundle
+        shell: powershell
+        run: |
+          Expand-Archive -Path stig-manager-standalone-win-x64.zip -DestinationPath .
+          $bundle = Join-Path $PWD 'stig-manager-standalone'
+          $env:STIGMAN_STANDALONE_OPEN_BROWSER = 'false'
+          Start-Process -FilePath (Join-Path $bundle 'start.cmd') -WindowStyle Hidden
+          $deadline = (Get-Date).AddSeconds(300)
+          $up = $false
+          while ((Get-Date) -lt $deadline) {
+            Start-Sleep -Seconds 3
+            try {
+              $r = Invoke-WebRequest -UseBasicParsing -Uri 'http://localhost:42001/api/op/definition' -TimeoutSec 5
+              if ($r.StatusCode -eq 200) { $up = $true; break }
+            } catch {}
+          }
+          if (-not $up) { Get-Content (Join-Path $bundle 'data\log\mysqld.err') -ErrorAction SilentlyContinue; throw 'API never came up' }
+          (Invoke-WebRequest -UseBasicParsing -Uri 'http://localhost:42001/').StatusCode
+          (Invoke-WebRequest -UseBasicParsing -Uri 'http://localhost:42001/docs/index.html').StatusCode
+          $d = Invoke-RestMethod -Uri 'http://localhost:42000/.well-known/openid-configuration'
+          if (-not $d.jwks_uri) { throw 'issuer discovery missing jwks_uri' }
+          if ((Get-Process mysqld).Count -ne 1) { throw 'expected exactly one mysqld process' }
+          $dbport = (Get-Content (Join-Path $bundle 'data\standalone.json') | ConvertFrom-Json).port
+          & (Join-Path $bundle 'mysql\bin\mysqladmin.exe') --no-defaults -h 127.0.0.1 --port=$dbport -u root shutdown
+          Stop-Process -Name node -Force
+          Start-Sleep -Seconds 5
+          if (Get-Process mysqld -ErrorAction SilentlyContinue) { throw 'mysqld still running after shutdown' }

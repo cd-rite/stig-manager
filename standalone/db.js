@@ -60,7 +60,14 @@ function serverArgs ({ mysqlDir, datadir, port, socket, errorLog }) {
     `--innodb-buffer-pool-size=${process.env.STIGMAN_STANDALONE_DB_BUFFER_POOL_SIZE || '512M'}`,
     '--sort-buffer-size=16M'
   ]
-  if (!IS_WINDOWS) args.push(`--socket=${socket}`)
+  if (IS_WINDOWS) {
+    // single-process mysqld: without this, Windows mysqld runs a monitor parent
+    // plus a worker child, and the spawned pid is not the server
+    args.push('--no-monitor')
+  }
+  else {
+    args.push(`--socket=${socket}`)
+  }
   return args
 }
 

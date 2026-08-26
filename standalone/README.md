@@ -10,6 +10,7 @@ Nothing in `api/`, `client/`, or `clientV2/`. Keycloak is replaced by an embedde
 - `db.js` — portable MySQL lifecycle: initializes a datadir on first run (`--initialize-insecure`), starts the bundled `mysqld` on a free loopback port with `--no-defaults` and a small-footprint flag set, provisions the `stigman` schema/user (random password persisted in `data/standalone.json`), and shuts down via SQL `SHUTDOWN` (async `stop()`) or a signal-safe `terminate()`. Uses the API's own mysql2 for provisioning — no dependencies of its own.
 - `start.js` — starts the bundled MySQL when a distribution is present (`STIGMAN_STANDALONE_MYSQL_DIR`, `mysql/` at repo root, or `mysql/` at bundle root), exports `STIGMAN_DB_*`, starts the provider, sets `STIGMAN_OIDC_PROVIDER` to it, defaults `STIGMAN_API_ADDRESS` to `127.0.0.1`, `STIGMAN_LOG_LEVEL` to `2` (warnings/errors only — raise for troubleshooting), and the `STIGMAN_CLIENT_WELCOME_*` vars to a "Standalone Instance" home-page notice (local-only, where data lives, how to back it up), then requires `api/source/index.js` in-process. Once the API answers, it opens the default browser (`STIGMAN_STANDALONE_OPEN_BROWSER=false` to disable). Without a bundled distribution it falls back to external `STIGMAN_DB_*` settings.
 - `package.sh` — assembles the end-user bundle (Linux POC): current node runtime, `api/source` with node_modules, both client dists, built docs (`docs/_build/html` → served at `/docs`; warns if missing), the launcher files, and a pruned MySQL (`bin/mysqld` + `bin/mysqladmin` + `lib/private` + `share` + `lib-bundled`; `lib/private` is required — mysqld RUNPATH resolves protobuf/abseil there). Output: `standalone/dist/stig-manager-standalone-linux-x64.tar.gz` (~125MB compressed, ~365MB unpacked). End-user experience: extract, `./start.sh`, browser opens; data lives in `data/` inside the bundle folder.
+- `package-win.sh` — same idea for Windows x64, cross-assembled from Linux/CI: `node.exe`, a fresh `npm ci --os=win32 --cpu=x64` of the API dependencies (platform-specific optional deps like `ffi-rs` must match the target; `file:` deps are zipped dereferenced), both client dists, docs, and a pruned MySQL winx64 (`mysqld.exe` + `mysqladmin.exe` + runtime DLLs from `bin/` + `share/`). Launcher is `start.cmd` (keeps the console window on failure). Output: `standalone/dist/stig-manager-standalone-win-x64.zip` (~104MB compressed, ~300MB unpacked).
 
 The auth flow as seen by the API and clients is identical to Keycloak: oidc-worker code flow with PKCE, JWKS signature verification, silent refresh, privileges from `realm_access.roles`. Auth is not bypassed — requests without a token still get 401. The Grant system is untouched; the local user owns whatever Collections they create.
 
@@ -34,9 +35,12 @@ Default ports: app `42001` (`STIGMAN_API_PORT` overrides), provider `42000` (`ST
 
 Env: `STIGMAN_STANDALONE_DATA` (data root, default `standalone/data/` — gitignored), `STIGMAN_STANDALONE_OPEN_BROWSER=false` (skip browser launch). Full reference: `envvars-standalone.csv` in the docs.
 
-## Build the bundle (package.sh)
+## Build the bundles
 
-`./standalone/package.sh <mysql-dist-dir> [staging-dir]` — staging defaults to `standalone/dist/` (gitignored). Everything is copied from the working tree, so build the inputs first:
+Linux: `./standalone/package.sh <mysql-dist-dir> [staging-dir]`
+Windows (cross-assembled): `./standalone/package-win.sh <mysql-winx64-dir> <node-win-x64-dir> [staging-dir]` — the MySQL winx64 zip and the node win-x64 zip, both extracted; needs network for the win32-targeted `npm ci`.
+
+Staging defaults to `standalone/dist/` (gitignored). Everything else is copied from the working tree, so build the inputs first:
 
 - `api/source/node_modules` — `cd api/source && npm ci` (hard requirement)
 - `client/dist` — `cd client && ./build.sh` (needs `npm i -g uglify-js`; hard requirement)
@@ -52,7 +56,7 @@ tar xf mysql-8.4.x-linux-glibc2.28-x86_64-minimal.tar.xz
 LD_LIBRARY_PATH=<dist>/lib-bundled <dist>/bin/mysqld --version   # sanity check
 ```
 
-CI does all of the above: `.github/workflows/build-standalone.yml` (manual dispatch) builds clients + docs, fetches the pinned MySQL minimal tarball, assembles `lib-bundled`, runs `package.sh`, smoke-tests the extracted bundle (API up, clients + docs served, issuer discovery), and uploads the archive as an artifact.
+CI does all of the above: `.github/workflows/build-standalone.yml` (manual dispatch) builds clients + docs, fetches the pinned MySQL distributions (linux minimal tarball + winx64 zip) and the node win-x64 zip, assembles `lib-bundled`, runs both package scripts, smoke-tests the extracted Linux bundle inline and the Windows bundle in a `windows-latest` job (API up, clients + docs served, issuer discovery, single mysqld, clean shutdown), and uploads both archives as artifacts.
 
 Docs section: `docs/installation-and-setup/installation-and-setup.rst` (`deploy-standalone`) and `envvars-standalone.csv` in the Environment Variables reference.
 
@@ -62,6 +66,7 @@ Docs section: `docs/installation-and-setup/installation-and-setup.rst` (`deploy-
 - Token round trip against the live API: `GET /user` auto-provisions the fixed user with both privileges, `GET /users?elevate=true` 200, `POST /collections` 201 (note: `grants` is a required body property), tokenless request 401.
 - Bundled MySQL on Linux (WSL2, Ubuntu 24.04, mysql-8.4.10 minimal tarball): first-run datadir init + full migration run, restart reuses datadir/password from `standalone.json` and data persists, SIGTERM produces a clean mysqld `Shutdown complete`, no orphan process.
 - Packaged bundle: extracted `stig-manager-standalone-linux-x64.tar.gz` to a fresh directory, ran `./start.sh` — datadir init, migrations, both clients and `/docs` served, token round trip good, clean shutdown.
+- Windows bundle (Windows 10/11 x64, no VC++ redist install needed): extracted `stig-manager-standalone-win-x64.zip`, ran `start.cmd` — mysqld.exe datadir init + TCP provisioning, migrations, clients and `/docs` served, single mysqld process, API and issuer both bound to `127.0.0.1` only, `mysqladmin shutdown` produces a normal shutdown.
 
 ## Portable MySQL
 
@@ -80,7 +85,7 @@ stig-manager-standalone/
 
 Signal handling: the API's own handler calls `process.exit()` before an async shutdown could finish, so `start.js` registers `db.terminate()` first — fire-and-forget SIGTERM (Linux) or a detached `mysqladmin shutdown` (Windows); mysqld completes its clean shutdown on its own. Hard kill/crash is survivable — InnoDB auto-recovers on next start.
 
-Not yet done in `db.js`/packaging: single-instance guard (second launch should open the browser to the running instance), preflight self-check messages, Windows validation (mysqld.exe wants VC++ redist DLLs app-local). MySQL upgrades a datadir automatically within 8.x but must never be downgraded.
+Not yet done in `db.js`/packaging: single-instance guard (second launch should open the browser to the running instance), preflight self-check messages. MySQL upgrades a datadir automatically within 8.x but must never be downgraded.
 
 ## Locked-down environments (posture)
 
@@ -94,6 +99,5 @@ Support-load mitigations: launcher preflight self-check (bind loopback, write da
 
 ## Other proposal items (not built)
 
-- Windows bundle (start.cmd, node.exe, MySQL Windows zip + VC++ redist DLLs) and a Windows CI job.
 - Signing key persistence (currently ephemeral; a restart forces a silent re-auth).
 - Code-signing binaries for AppLocker-type environments.
