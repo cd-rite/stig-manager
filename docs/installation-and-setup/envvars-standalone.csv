@@ -1,0 +1,11 @@
+"Variable","Description","Affects"
+"STIGMAN_STANDALONE_MYSQL_DIR","| **Default** ``mysql/`` at the bundle (or repository) root
+| Path to the portable MySQL distribution the launcher should run. If no distribution is found, the launcher expects an external database configured with the usual ``STIGMAN_DB_*`` variables","Standalone"
+"STIGMAN_STANDALONE_DATA","| **Default** the ``data`` folder alongside the application
+| Data root for the standalone instance. Holds the MySQL data directory and the generated ``standalone.json`` (database port and credentials). Copy this folder, with the application stopped, to back up or move an instance","Standalone"
+"STIGMAN_STANDALONE_AUTH_PORT","| **Default** ``42000``
+| Localhost port for the embedded authentication (OIDC) service","Standalone"
+"STIGMAN_STANDALONE_DB_BUFFER_POOL_SIZE","| **Default** ``512M``
+| InnoDB buffer pool size for the bundled MySQL (passed to ``--innodb-buffer-pool-size``). Consider a larger value, e.g. ``2G``, when managing large datasets","Standalone"
+"STIGMAN_STANDALONE_OPEN_BROWSER","| **Default** ``true``
+| Set to ``false`` to prevent the launcher from opening the default web browser once the application is ready","Standalone"

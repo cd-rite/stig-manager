@@ -14,7 +14,7 @@ const { spawn } = require('node:child_process')
 const { startProvider } = require('./oidc-provider')
 const { startDatabase } = require('./db')
 
-const authPort = parseInt(process.env.STIGMAN_STANDALONE_AUTH_PORT) || 54001
+const authPort = parseInt(process.env.STIGMAN_STANDALONE_AUTH_PORT) || 42000
 
 function findMysqlDir () {
   if (process.env.STIGMAN_STANDALONE_MYSQL_DIR) return process.env.STIGMAN_STANDALONE_MYSQL_DIR
@@ -25,26 +25,44 @@ function findMysqlDir () {
   return null
 }
 
-// after the API comes up, open the user's default browser (best effort)
+function spawnOpener (cmd, args) {
+  return spawn(cmd, args, { stdio: 'ignore', detached: true }).on('error', () => {})
+}
+
+function openBrowser (url) {
+  const platform = os.platform()
+  if (platform === 'win32') return spawnOpener('cmd', ['/c', 'start', '', url]).unref()
+  if (platform === 'darwin') return spawnOpener('open', [url]).unref()
+  if (os.release().toLowerCase().includes('microsoft')) {
+    // WSL: xdg-open is usually not wired to a browser; use a Windows opener
+    spawnOpener('wslview', [url])
+      .on('error', () => spawnOpener('powershell.exe', ['-NoProfile', '-Command', `Start-Process "${url}"`]).unref())
+      .unref()
+    return
+  }
+  spawnOpener('xdg-open', [url]).unref()
+}
+
+// announce readiness once the API answers, then open the default browser (best effort)
 function openBrowserWhenReady (url) {
-  if (process.env.STIGMAN_STANDALONE_OPEN_BROWSER === 'false') return
   const deadline = Date.now() + 120000
   const timer = setInterval(async () => {
     if (Date.now() > deadline) return clearInterval(timer)
     try {
-      const res = await fetch(`${url}/api/op/definition`, { method: 'HEAD' })
+      // GET, not HEAD -- the API's spec router rejects undeclared methods with 405
+      const res = await fetch(`${url}/api/op/definition`)
+      await res.body?.cancel()
       if (!res.ok) return
     }
     catch {
       return
     }
     clearInterval(timer)
-    console.log(`[standalone] ready -- ${url}`)
-    const platform = os.platform()
-    const [cmd, args] = platform === 'win32'
-      ? ['cmd', ['/c', 'start', '', url]]
-      : platform === 'darwin' ? ['open', [url]] : ['xdg-open', [url]]
-    spawn(cmd, args, { stdio: 'ignore', detached: true }).on('error', () => {}).unref()
+    // the API replaces the console methods with its JSON logger once it boots;
+    // write directly to stdout so these stay plain, readable lines
+    process.stdout.write(`[standalone] STIG Manager started successfully\n`)
+    process.stdout.write(`[standalone] if your browser does not open automatically, browse to ${url}\n`)
+    if (process.env.STIGMAN_STANDALONE_OPEN_BROWSER !== 'false') openBrowser(url)
   }, 1000)
   timer.unref()
 }
@@ -74,7 +92,17 @@ async function main () {
   process.env.STIGMAN_OIDC_PROVIDER = issuer
   // standalone posture: loopback only, unless deliberately overridden
   process.env.STIGMAN_API_ADDRESS ??= '127.0.0.1'
-  openBrowserWhenReady(`http://localhost:${process.env.STIGMAN_API_PORT || 54000}`)
+  process.env.STIGMAN_API_PORT ??= '42001'
+  // warnings/errors only on the console; raise to 3+ when troubleshooting
+  process.env.STIGMAN_LOG_LEVEL ??= '2'
+  // Home-page welcome widget: explain the standalone posture (all overridable)
+  process.env.STIGMAN_CLIENT_WELCOME_TITLE ??= 'Standalone Instance'
+  process.env.STIGMAN_CLIENT_WELCOME_MESSAGE ??=
+    'This copy of STIG Manager runs entirely on this computer. There are no accounts or logins -- ' +
+    'you are the single Local User, with full access. Nothing is served to the network. ' +
+    'All of your work is kept in the "data" folder next to the app; to back it up or move it, ' +
+    'close the app and copy that folder.'
+  openBrowserWhenReady(`http://localhost:${process.env.STIGMAN_API_PORT}`)
   require(path.join(__dirname, '../api/source/index.js'))
 }
 

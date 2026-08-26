@@ -57,7 +57,8 @@ function serverArgs ({ mysqlDir, datadir, port, socket, errorLog }) {
     '--mysqlx=OFF',
     '--skip-log-bin',
     '--performance-schema=OFF',
-    '--innodb-buffer-pool-size=256M'
+    `--innodb-buffer-pool-size=${process.env.STIGMAN_STANDALONE_DB_BUFFER_POOL_SIZE || '512M'}`,
+    '--sort-buffer-size=16M'
   ]
   if (!IS_WINDOWS) args.push(`--socket=${socket}`)
   return args

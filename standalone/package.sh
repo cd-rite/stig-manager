@@ -32,6 +32,15 @@ if [ -d "$REPO/clientV2/dist" ]; then
   cp -a "$REPO/clientV2/dist" "$BUNDLE/app/clientV2/dist"
 fi
 
+echo "-- docs"
+# served by the API at /docs; the home-page Documentation links point there
+if [ -d "$REPO/docs/_build/html" ] && [ -f "$REPO/docs/_build/html/index.html" ]; then
+  mkdir -p "$BUNDLE/app/docs/_build"
+  cp -a "$REPO/docs/_build/html" "$BUNDLE/app/docs/_build/html"
+else
+  echo "WARNING: docs/_build/html missing -- bundle will 404 on /docs (build with docs/build.sh)" >&2
+fi
+
 echo "-- standalone launcher"
 cp "$REPO/standalone/start.js" "$REPO/standalone/oidc-provider.js" "$REPO/standalone/db.js" "$BUNDLE/app/standalone/"
 

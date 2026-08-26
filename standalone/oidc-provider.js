@@ -3,7 +3,8 @@
 // Embedded loopback OIDC provider for STIG Manager Standalone.
 // Satisfies the discovery/authorize/token/jwks contract expected by the API
 // (utils/auth.js + utils/jwksCache.js) and the client oidc-worker, so both
-// run unmodified. Every authorization instantly succeeds as a fixed admin user.
+// run unmodified. Every authorization instantly succeeds as a fixed local user
+// holding the admin and create_collection privileges.
 
 const http = require('node:http')
 const crypto = require('node:crypto')
@@ -27,8 +28,8 @@ function b64uJson (obj) {
 function startProvider ({
   port = 54001,
   address = '127.0.0.1',
-  username = 'admin',
-  displayName = 'Standalone Admin',
+  username = 'localuser',
+  displayName = 'Local User',
   accessTokenLifetime = 600,
   refreshTokenLifetime = 86400
 } = {}) {

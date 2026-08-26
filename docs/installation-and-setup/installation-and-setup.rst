@@ -303,6 +303,28 @@ Deploy using precompiled executables without requiring Node.js runtime.
 .. tip::
   Use a process manager for production deployments.
 
+.. _deploy-standalone:
+
+Standalone (Single-User, Local-Only)
+-------------------------------------
+
+A self-contained, single-user bundle of STIG Manager that runs entirely on one computer. It requires no installation, elevated privileges, OIDC Provider, or separate database setup — authentication and the database are managed internally by the bundle. The application is served on localhost only (e.g. ``http://localhost:42001``) and is not reachable from other machines. Application behavior is otherwise identical to a standard deployment.
+
+This option is intended for evaluating STIG Manager, or for use on disconnected or locked-down systems where a server deployment is not practical.
+
+**Your data and responsibilities:**
+
+All data, including the MySQL data directory, is stored in a ``data`` folder alongside the application. To back up your work, close the application and copy the ``data`` folder somewhere safe; restore by copying it back. Never copy the folder while the application is running — the database files will be in an inconsistent state.
+
+In this mode you hold the Application Manager (``admin``) privilege, so administrative upkeep normally handled by your organization falls to you. In particular, you are responsible for importing and updating your own reference STIGs from DISA's quarterly Compilations — see :ref:`stig-import` in the :ref:`admin-quickstart`.
+
+.. note::
+  STIG Manager is designed as a multi-user server application, deployed and supported by your organization's deployment/ops managers. The standalone option is offered as a convenience — a side benefit of the main project — not as its primary use case. Without a full deployment you lose the benefits of collaboration: shared Collections, multi-user visibility into Assessment progress, automated scan result imports, and an ops team maintaining backups and monitoring on your behalf.
+
+**Includes:** STIG Manager API, Web Client, embedded authentication, bundled database, runtime
+
+**Requirements:** Ability to run an ordinary user-level program and a web browser
+
 
 Updating STIG Manager
 ---------------------

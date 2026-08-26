@@ -6,22 +6,22 @@ Single-user, local-only build for people who want the checklist presentation wit
 
 Nothing in `api/`, `client/`, or `clientV2/`. Keycloak is replaced by an embedded loopback OIDC provider; everything else is stock:
 
-- `oidc-provider.js` — ~200-line OP on `127.0.0.1` (default `:54001`): discovery, `/authorize` (PKCE S256 required, `response_mode=query`, loopback `redirect_uri` only), `/token` (authorization_code + refresh_token grants; refresh slides, so the session lives as long as the app runs), `/jwks`. Ephemeral RS256 keypair per process. Every authorization instantly 302s back with a code — no login UI. The user is always `admin` with privileges `admin` + `create_collection` and the full stig-manager scope set. No `end_session_endpoint`, so the clients hide logout.
+- `oidc-provider.js` — ~200-line OP on `127.0.0.1` (default `:42000`): discovery, `/authorize` (PKCE S256 required, `response_mode=query`, loopback `redirect_uri` only), `/token` (authorization_code + refresh_token grants; refresh slides, so the session lives as long as the app runs), `/jwks`. Ephemeral RS256 keypair per process. Every authorization instantly 302s back with a code — no login UI. The user is always `localuser` (display name "Local User") with privileges `admin` + `create_collection` and the full stig-manager scope set. No `end_session_endpoint`, so the clients hide logout.
 - `db.js` — portable MySQL lifecycle: initializes a datadir on first run (`--initialize-insecure`), starts the bundled `mysqld` on a free loopback port with `--no-defaults` and a small-footprint flag set, provisions the `stigman` schema/user (random password persisted in `data/standalone.json`), and shuts down via SQL `SHUTDOWN` (async `stop()`) or a signal-safe `terminate()`. Uses the API's own mysql2 for provisioning — no dependencies of its own.
-- `start.js` — starts the bundled MySQL when a distribution is present (`STIGMAN_STANDALONE_MYSQL_DIR`, `mysql/` at repo root, or `mysql/` at bundle root), exports `STIGMAN_DB_*`, starts the provider, sets `STIGMAN_OIDC_PROVIDER` to it, defaults `STIGMAN_API_ADDRESS` to `127.0.0.1`, then requires `api/source/index.js` in-process. Once the API answers, it opens the default browser (`STIGMAN_STANDALONE_OPEN_BROWSER=false` to disable). Without a bundled distribution it falls back to external `STIGMAN_DB_*` settings.
-- `package.sh` — assembles the end-user bundle (Linux POC): current node runtime, `api/source` with node_modules, both client dists, the launcher files, and a pruned MySQL (`bin/mysqld` + `bin/mysqladmin` + `lib/private` + `share` + `lib-bundled`; `lib/private` is required — mysqld RUNPATH resolves protobuf/abseil there). Output: `standalone/dist/stig-manager-standalone-linux-x64.tar.gz` (~105MB compressed, ~340MB unpacked). End-user experience: extract, `./start.sh`, browser opens; data lives in `data/` inside the bundle folder.
+- `start.js` — starts the bundled MySQL when a distribution is present (`STIGMAN_STANDALONE_MYSQL_DIR`, `mysql/` at repo root, or `mysql/` at bundle root), exports `STIGMAN_DB_*`, starts the provider, sets `STIGMAN_OIDC_PROVIDER` to it, defaults `STIGMAN_API_ADDRESS` to `127.0.0.1`, `STIGMAN_LOG_LEVEL` to `2` (warnings/errors only — raise for troubleshooting), and the `STIGMAN_CLIENT_WELCOME_*` vars to a "Standalone Instance" home-page notice (local-only, where data lives, how to back it up), then requires `api/source/index.js` in-process. Once the API answers, it opens the default browser (`STIGMAN_STANDALONE_OPEN_BROWSER=false` to disable). Without a bundled distribution it falls back to external `STIGMAN_DB_*` settings.
+- `package.sh` — assembles the end-user bundle (Linux POC): current node runtime, `api/source` with node_modules, both client dists, built docs (`docs/_build/html` → served at `/docs`; warns if missing), the launcher files, and a pruned MySQL (`bin/mysqld` + `bin/mysqladmin` + `lib/private` + `share` + `lib-bundled`; `lib/private` is required — mysqld RUNPATH resolves protobuf/abseil there). Output: `standalone/dist/stig-manager-standalone-linux-x64.tar.gz` (~125MB compressed, ~365MB unpacked). End-user experience: extract, `./start.sh`, browser opens; data lives in `data/` inside the bundle folder.
 
-The auth flow as seen by the API and clients is identical to Keycloak: oidc-worker code flow with PKCE, JWKS signature verification, silent refresh, privileges from `realm_access.roles`. Auth is not bypassed — requests without a token still get 401. The Grant system is untouched; the admin user owns whatever Collections they create.
+The auth flow as seen by the API and clients is identical to Keycloak: oidc-worker code flow with PKCE, JWKS signature verification, silent refresh, privileges from `realm_access.roles`. Auth is not bypassed — requests without a token still get 401. The Grant system is untouched; the local user owns whatever Collections they create.
 
 ## Run (POC)
 
 Runs on Windows and Linux (pure Node core, no shell dependencies). Needs built clients (or `STIGMAN_CLIENT_DIRECTORY=../../client/src`).
 
-With a bundled MySQL distribution (see next section):
+With a bundled MySQL distribution (preparation covered in the build section below):
 
 ```
 STIGMAN_STANDALONE_MYSQL_DIR=/path/to/mysql-dist node standalone/start.js
-# browse http://localhost:54000
+# browse http://localhost:42001
 ```
 
 Or against an external MySQL 8.4:
@@ -30,26 +30,42 @@ Or against an external MySQL 8.4:
 STIGMAN_DB_PASSWORD=... [other STIGMAN_DB_* as usual] node standalone/start.js
 ```
 
-Env: `STIGMAN_STANDALONE_AUTH_PORT` (provider port, default 54001), `STIGMAN_STANDALONE_DATA` (data root, default `standalone/data/` — gitignored).
+Default ports: app `42001` (`STIGMAN_API_PORT` overrides), provider `42000` (`STIGMAN_STANDALONE_AUTH_PORT`); MySQL takes a free ephemeral loopback port each run (recorded in `standalone.json`).
 
-## Verified
+Env: `STIGMAN_STANDALONE_DATA` (data root, default `standalone/data/` — gitignored), `STIGMAN_STANDALONE_OPEN_BROWSER=false` (skip browser launch). Full reference: `envvars-standalone.csv` in the docs.
 
-- Provider contract: discovery/authorize/token/jwks; PKCE enforced, codes single-use and 60s-expiring, non-loopback redirect_uri rejected, refresh grant works.
-- Token round trip against the live API: `GET /user` auto-provisions `admin` with both privileges, `GET /users?elevate=true` 200, `POST /collections` 201 (note: `grants` is a required body property), tokenless request 401.
-- Bundled MySQL on Linux (WSL2, Ubuntu 24.04, mysql-8.4.10 minimal tarball): first-run datadir init + full migration run, restart reuses datadir/password from `standalone.json` and data persists, SIGTERM produces a clean mysqld `Shutdown complete`, no orphan process.
-- Packaged bundle: extracted `stig-manager-standalone-linux-x64.tar.gz` to a fresh directory, ran `./start.sh` — datadir init, migrations, both clients served, token round trip good, clean shutdown.
+## Build the bundle (package.sh)
 
-## Portable MySQL
+`./standalone/package.sh <mysql-dist-dir> [staging-dir]` — staging defaults to `standalone/dist/` (gitignored). Everything is copied from the working tree, so build the inputs first:
 
-MySQL's official no-install zip/tar distribution (same 8.4.x we require), run as an unprivileged child process by `db.js`. No SQLite port — permanent dual-dialect tax. Preparing a distribution on Linux:
+- `api/source/node_modules` — `cd api/source && npm ci` (hard requirement)
+- `client/dist` — `cd client && ./build.sh` (needs `npm i -g uglify-js`; hard requirement)
+- `clientV2/dist` — `cd clientV2 && npm ci && npm run build` (skipped if absent)
+- `docs/_build/html` — `cd docs && ./build.sh` (Docker Sphinx build; warns if absent — bundle 404s on `/docs`)
+- the running `node` — becomes `bin/node`, so build with the version you want to ship
+- `<mysql-dist-dir>` — extracted MySQL 8.4.x `linux-glibc2.28-x86_64-minimal` tarball with a `lib-bundled/` added:
 
 ```
 tar xf mysql-8.4.x-linux-glibc2.28-x86_64-minimal.tar.xz
 # mysqld needs libaio.so.1 + libnuma.so.1; ship them app-local in <dist>/lib-bundled
-# (extract from libaio1t64/libnuma1 debs; symlink libaio.so.1 -> libaio.so.1t64.0.2)
+# (extract from the libaio1t64/libnuma1 debs; symlink libaio.so.1 -> libaio.so.1t64.0.2)
+LD_LIBRARY_PATH=<dist>/lib-bundled <dist>/bin/mysqld --version   # sanity check
 ```
 
-`db.js` adds `lib-bundled/` to `LD_LIBRARY_PATH` when spawning. The unix socket used for root provisioning lives under the OS tmp dir (107-byte socket path limit); Windows provisions over TCP instead. Target bundle layout:
+CI does all of the above: `.github/workflows/build-standalone.yml` (manual dispatch) builds clients + docs, fetches the pinned MySQL minimal tarball, assembles `lib-bundled`, runs `package.sh`, smoke-tests the extracted bundle (API up, clients + docs served, issuer discovery), and uploads the archive as an artifact.
+
+Docs section: `docs/installation-and-setup/installation-and-setup.rst` (`deploy-standalone`) and `envvars-standalone.csv` in the Environment Variables reference.
+
+## Verified
+
+- Provider contract: discovery/authorize/token/jwks; PKCE enforced, codes single-use and 60s-expiring, non-loopback redirect_uri rejected, refresh grant works.
+- Token round trip against the live API: `GET /user` auto-provisions the fixed user with both privileges, `GET /users?elevate=true` 200, `POST /collections` 201 (note: `grants` is a required body property), tokenless request 401.
+- Bundled MySQL on Linux (WSL2, Ubuntu 24.04, mysql-8.4.10 minimal tarball): first-run datadir init + full migration run, restart reuses datadir/password from `standalone.json` and data persists, SIGTERM produces a clean mysqld `Shutdown complete`, no orphan process.
+- Packaged bundle: extracted `stig-manager-standalone-linux-x64.tar.gz` to a fresh directory, ran `./start.sh` — datadir init, migrations, both clients and `/docs` served, token round trip good, clean shutdown.
+
+## Portable MySQL
+
+MySQL's official no-install zip/tar distribution (same 8.4.x we require), run as an unprivileged child process by `db.js`. `db.js` adds `lib-bundled/` to `LD_LIBRARY_PATH` when spawning (see the build section for preparing a distribution). The unix socket used for root provisioning lives under the OS tmp dir (107-byte socket path limit); Windows provisions over TCP instead. Target bundle layout:
 
 ```
 stig-manager-standalone/
@@ -64,7 +80,7 @@ stig-manager-standalone/
 
 Signal handling: the API's own handler calls `process.exit()` before an async shutdown could finish, so `start.js` registers `db.terminate()` first — fire-and-forget SIGTERM (Linux) or a detached `mysqladmin shutdown` (Windows); mysqld completes its clean shutdown on its own. Hard kill/crash is survivable — InnoDB auto-recovers on next start.
 
-Not yet done in `db.js`/packaging: single-instance guard (second launch should open the browser to the running instance), preflight self-check messages, Windows validation (mysqld.exe wants VC++ redist DLLs app-local), pruning the distribution (405MB unpacked as shipped; minimal tarball ~70MB compressed). MySQL upgrades a datadir automatically within 8.x but must never be downgraded.
+Not yet done in `db.js`/packaging: single-instance guard (second launch should open the browser to the running instance), preflight self-check messages, Windows validation (mysqld.exe wants VC++ redist DLLs app-local). MySQL upgrades a datadir automatically within 8.x but must never be downgraded.
 
 ## Locked-down environments (posture)
 
@@ -78,7 +94,6 @@ Support-load mitigations: launcher preflight self-check (bind loopback, write da
 
 ## Other proposal items (not built)
 
-- Packaging: per-platform zip assembled in CI; launcher opens browser, owns mysqld lifetime.
-- Backup and escape-hatch to a real deployment via cold-copying `data/` or the existing appdata export.
+- Windows bundle (start.cmd, node.exe, MySQL Windows zip + VC++ redist DLLs) and a Windows CI job.
 - Signing key persistence (currently ephemeral; a restart forces a silent re-auth).
 - Code-signing binaries for AppLocker-type environments.

@@ -1,0 +1,85 @@
+name: Build Standalone Bundle
+on:
+  workflow_dispatch:
+env:
+  MYSQL_VERSION: 8.4.10
+jobs:
+  build-standalone-linux:
+    name: Build standalone bundle (linux-x64)
+    runs-on: ubuntu-latest
+    steps:
+      - name: Check out the repo
+        uses: actions/checkout@v4
+
+      - uses: actions/setup-node@v4
+        with:
+          node-version: lts/*
+
+      - name: Install API dependencies
+        working-directory: ./api/source
+        run: npm ci
+
+      - name: Build legacy client
+        run: |
+          sudo npm install -g uglify-js
+          ./client/build.sh
+
+      - name: Build clientV2
+        working-directory: ./clientV2
+        run: |
+          npm ci
+          npm run build
+
+      - name: Build docs
+        working-directory: ./docs
+        run: ./build.sh
+
+      - name: Fetch MySQL no-install distribution
+        run: |
+          MYSQL_DIST=mysql-${MYSQL_VERSION}-linux-glibc2.28-x86_64-minimal
+          curl -fsSL -o /tmp/${MYSQL_DIST}.tar.xz \
+            https://dev.mysql.com/get/Downloads/MySQL-8.4/${MYSQL_DIST}.tar.xz
+          tar -C /tmp -xf /tmp/${MYSQL_DIST}.tar.xz
+          mv /tmp/${MYSQL_DIST} /tmp/mysql-dist
+
+      # mysqld links libaio.so.1 + libnuma.so.1; ship them app-local so the
+      # bundle runs on hosts without those packages (db.js sets LD_LIBRARY_PATH)
+      - name: Bundle mysqld host libraries
+        run: |
+          mkdir -p /tmp/deb-extract /tmp/mysql-dist/lib-bundled
+          cd /tmp/deb-extract
+          apt-get download libaio1t64 libnuma1
+          for deb in *.deb; do dpkg -x "$deb" .; done
+          cp -a usr/lib/x86_64-linux-gnu/libaio.so.1t64* /tmp/mysql-dist/lib-bundled/
+          cp -a usr/lib/x86_64-linux-gnu/libnuma.so.1* /tmp/mysql-dist/lib-bundled/
+          ln -sf "$(basename /tmp/mysql-dist/lib-bundled/libaio.so.1t64.*)" /tmp/mysql-dist/lib-bundled/libaio.so.1
+          LD_LIBRARY_PATH=/tmp/mysql-dist/lib-bundled /tmp/mysql-dist/bin/mysqld --version
+
+      - name: Assemble bundle
+        run: ./standalone/package.sh /tmp/mysql-dist
+
+      - name: Smoke test bundle
+        run: |
+          mkdir -p /tmp/smoke && cd /tmp/smoke
+          tar xf "$GITHUB_WORKSPACE/standalone/dist/stig-manager-standalone-linux-x64.tar.gz"
+          cd stig-manager-standalone
+          STIGMAN_STANDALONE_OPEN_BROWSER=false ./start.sh &
+          APP_PID=$!
+          up=""
+          for i in $(seq 1 120); do
+            sleep 1
+            if curl -fsS -o /dev/null http://localhost:42001/api/op/definition; then up=1; break; fi
+          done
+          if [ -z "$up" ]; then echo "API never came up" >&2; exit 1; fi
+          curl -fsS -o /dev/null http://localhost:42001/
+          curl -fsS -o /dev/null http://localhost:42001/docs/index.html
+          curl -fsS http://localhost:42000/.well-known/openid-configuration | grep -q jwks_uri
+          kill "$APP_PID"
+          wait "$APP_PID" || true
+
+      - name: Upload bundle
+        uses: actions/upload-artifact@v4
+        with:
+          name: stig-manager-standalone-linux-x64
+          path: ./standalone/dist/stig-manager-standalone-linux-x64.tar.gz
+          if-no-files-found: error
