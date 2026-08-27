@@ -1,6 +1,6 @@
 "Variable","Description","Affects"
-"STIGMAN_API_ADDRESS","| **Default** ``0.0.0.0``
-| The IP address on which the the API server will listen ","API"
+"STIGMAN_API_ADDRESS","| **Default** all interfaces
+| The IP address on which the API server will listen. Set to ``127.0.0.1`` to accept local connections only","API"
 "STIGMAN_API_MAX_JSON_BODY","| **Default** ``5242880``
 | The maximum size in bytes of the request body when Content-Type is application/json","API"
 "STIGMAN_API_MAX_UPLOAD","| **Default** ``1073741824``

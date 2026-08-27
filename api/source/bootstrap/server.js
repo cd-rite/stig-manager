@@ -63,9 +63,10 @@ async function startServer(app, startTime) {
 
   await logSocket.setupLogSocket(server, path.join(__dirname, '../specification/log-socket.yaml'))
 
-  server.listen(config.http.port, async function () {
+  server.listen(config.http.port, config.http.address, async function () {
     server.removeListener('error', onListenError)
     logger.writeInfo('server', 'listening', {
+      address: config.http.address,
       port: config.http.port,
       api: '/api',
       client: config.client.disabled ? undefined : '/',
