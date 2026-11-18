@@ -1,10 +1,10 @@
 <script setup>
 import Splitter from 'primevue/splitter'
 import SplitterPanel from 'primevue/splitterpanel'
-import { ref, watch } from 'vue'
-import { useRouter } from 'vue-router'
+import { watch } from 'vue'
 import MetricsSummaryGrid from '../../../components/common/MetricsSummaryGrid.vue'
 import { useAsyncState } from '../../../shared/composables/useAsyncState.js'
+import { useQuerySelection } from '../../../shared/composables/useQuerySelection.js'
 import { buildLabelFilterParams } from '../../../shared/lib/labelFilters.js'
 import { fetchCollectionChecklistAssets, fetchCollectionStigSummary } from '../api/collectionApi.js'
 
@@ -13,7 +13,7 @@ const props = defineProps({
     type: [String, Number],
     required: true,
   },
-  selectedLabelIds: {
+  selectedLabelNames: {
     type: Array,
     default: () => [],
   },
@@ -21,26 +21,29 @@ const props = defineProps({
     type: Number,
     default: 0,
   },
+  // Gated by CollectionView.collectionReady
+  ready: {
+    type: Boolean,
+    default: true,
+  },
 })
-
-const router = useRouter()
 
 // Queries
 const fetchStigs = () => {
   return fetchCollectionStigSummary(
     props.collectionId,
-    buildLabelFilterParams(props.selectedLabelIds),
+    buildLabelFilterParams(props.selectedLabelNames),
   )
 }
 
-const { state: stigs, isLoading: stigsLoading, error: stigsError, execute: loadStigs } = useAsyncState(
+const { state: stigs, isLoading: stigsLoading, execute: loadStigs } = useAsyncState(
   fetchStigs,
   { initialState: [], immediate: false },
 )
 
-const selectedBenchmarkId = ref(null)
+const selectedBenchmarkId = useQuerySelection('stig')
 
-const { state: checklistAssets, isLoading: checklistAssetsLoading, error: checklistAssetsError, execute: loadChecklistAssets } = useAsyncState(
+const { state: checklistAssets, isLoading: checklistAssetsLoading, execute: loadChecklistAssets } = useAsyncState(
   () => {
     if (!selectedBenchmarkId.value) {
       return []
@@ -48,24 +51,29 @@ const { state: checklistAssets, isLoading: checklistAssetsLoading, error: checkl
     return fetchCollectionChecklistAssets(
       props.collectionId,
       selectedBenchmarkId.value,
-      buildLabelFilterParams(props.selectedLabelIds),
+      buildLabelFilterParams(props.selectedLabelNames),
     )
   },
   { initialState: [], immediate: false },
 )
 
 // Initial Load
-watch([() => props.collectionId, () => props.selectedLabelIds, () => props.refreshKey], () => {
+watch([() => props.ready, () => props.collectionId, () => props.selectedLabelNames, () => props.refreshKey], () => {
+  if (!props.ready) {
+    return
+  }
   loadStigs()
-  selectedBenchmarkId.value = null
 }, { immediate: true, deep: true })
 
-// Auto-select first STIG
+// Keep the selected STIG (clicked or from the URL) while it is still listed, else select the first
 watch(stigs, (newStigs) => {
-  if (newStigs?.length > 0 && selectedBenchmarkId.value === null) {
-    selectedBenchmarkId.value = newStigs[0].benchmarkId
+  if (newStigs?.some(s => s.benchmarkId === selectedBenchmarkId.value)) {
+    loadChecklistAssets()
   }
-}, { immediate: true })
+  else {
+    selectedBenchmarkId.value = newStigs?.[0]?.benchmarkId ?? null
+  }
+})
 
 // Load checklists when selection changes
 watch(selectedBenchmarkId, (newVal) => {
@@ -81,8 +89,11 @@ function handleStigSelect(benchmarkId) {
   selectedBenchmarkId.value = benchmarkId
 }
 
-function handleChecklistAssetAction(rowData) {
-  router.push({
+function checklistAssetTo(rowData) {
+  if (!selectedBenchmarkId.value) {
+    return null
+  }
+  return {
     name: 'collection-asset-review',
     params: {
       collectionId: props.collectionId,
@@ -90,18 +101,22 @@ function handleChecklistAssetAction(rowData) {
       benchmarkId: selectedBenchmarkId.value,
       revisionStr: rowData.revisionStr,
     },
-  })
+    query: buildLabelFilterParams(props.selectedLabelNames),
+  }
 }
 
-function handleStigShieldClick(rowData) {
-  router.push({
+// Carries the dashboard label filter along so Collection Review opens scoped
+// to the same Assets the grid was showing.
+function stigReviewTo(rowData) {
+  return {
     name: 'collection-benchmark-review',
     params: {
       collectionId: props.collectionId,
       benchmarkId: rowData.benchmarkId,
       revisionStr: rowData.revisionStr,
     },
-  })
+    query: buildLabelFilterParams(props.selectedLabelNames),
+  }
 }
 </script>
 
@@ -122,14 +137,12 @@ function handleStigShieldClick(rowData) {
               :api-metrics-summary="stigs"
               agg-type="stig"
               :is-loading="stigsLoading"
-              :error-message="stigsError?.message || stigsError"
               :selected-key="selectedBenchmarkId"
               selectable
               data-key="benchmarkId"
-              show-shield
+              :shield-to="stigReviewTo"
               @row-select="(row) => handleStigSelect(row.benchmarkId)"
               @refresh="loadStigs(); loadChecklistAssets()"
-              @shield-click="handleStigShieldClick"
             />
           </div>
         </div>
@@ -137,24 +150,17 @@ function handleStigShieldClick(rowData) {
 
       <SplitterPanel :size="50" :min-size="15">
         <div class="panel-content">
-          <div class="panel-header">
-            <h3>Checklists</h3>
-            <span v-if="selectedBenchmarkId" class="badge">{{ selectedBenchmarkId }}</span>
-          </div>
           <div class="grid-container">
-            <div v-if="checklistAssetsError" class="error-state">
-              {{ checklistAssetsError?.message || checklistAssetsError }}
-            </div>
             <MetricsSummaryGrid
-              v-else
+              title="Checklists"
+              :badge="selectedBenchmarkId"
               :api-metrics-summary="checklistAssets"
               agg-type="unagg"
               :is-loading="checklistAssetsLoading"
               :empty-message="selectedBenchmarkId ? 'No checklists found for this STIG. Try refresh.' : 'Select a STIG to view checklists.'"
               parent-agg-type="stig"
-              show-shield
+              :shield-to="checklistAssetTo"
               data-key="assetId"
-              @shield-click="handleChecklistAssetAction"
               @refresh="loadChecklistAssets"
             />
           </div>

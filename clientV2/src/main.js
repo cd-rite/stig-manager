@@ -32,15 +32,30 @@ try {
     console.error('Unhandled Global Error:', err, info)
     triggerError(err)
   }
+  // Errors outside Vue's reach (timers, listeners, un-awaited promises); legacy parity.
+  window.addEventListener('error', (e) => {
+    if (!/ResizeObserver loop/.test(e.message)) {
+      triggerError(e)
+    }
+  })
+  window.addEventListener('unhandledrejection', (e) => {
+    if (e.reason?.name !== 'AbortError') {
+      triggerError(e.reason)
+    }
+  })
 
-  // set classification in global app state from env
   const globalAppState = useGlobalAppStore()
-  globalAppState.setClassification(STIGMAN.Env.classification || 'NONE')
   globalAppState.setUser(STIGMAN.curUser)
 
-  // Fetch and configure API Spec
-  const spec = await api.get('/op/definition')
+  // Fetch API spec and config together; op/configuration by path since apiCall needs the spec first
+  const [spec, apiConfig] = await Promise.all([
+    api.get('/op/definition'),
+    api.get('/op/configuration'),
+  ])
   configureApiSpec(spec)
+
+  // Classification lives in op/configuration, not Env.js; set before mount since the banner reads it once
+  globalAppState.setClassification(apiConfig?.classification)
 
   app.use(PrimeVue, {
     theme: {
@@ -59,10 +74,6 @@ try {
 
   app.use(router)
   app.provide('worker', STIGMAN.oidcWorker)
-  // Debug: log current route after router is ready
-  console.log('window.location.pathname', window.location.pathname)
-  console.log('router base', router.options.history.base)
-  console.log('router.currentRoute.value', router.currentRoute.value)
   setupStateHandler() // set up state worker message handling
   setupOidcHandler() // set up OIDC worker message handling
   app.mount('#app')

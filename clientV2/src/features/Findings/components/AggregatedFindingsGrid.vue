@@ -6,20 +6,28 @@ import Select from 'primevue/select'
 import { computed, nextTick, ref } from 'vue'
 import CatBadge from '../../../components/common/CatBadge.vue'
 import DensityControls from '../../../components/common/DensityControls.vue'
+import GridFilterButton from '../../../components/common/GridFilterButton.vue'
+import GridSearch from '../../../components/common/GridSearch.vue'
+import GridToolbar from '../../../components/common/GridToolbar.vue'
+import HighlightText from '../../../components/common/HighlightText.vue'
 import StatusFooter from '../../../components/common/StatusFooter.vue'
 import { useGridDensity } from '../../../shared/composables/useGridDensity.js'
+import { useGridSearch } from '../../../shared/composables/useGridSearch.js'
 import { severityMap } from '../../../shared/lib/checklistUtils.js'
+import { compactTablePt } from '../../../shared/lib/dataTablePt.js'
+import { catLabel } from '../../../shared/lib/exportCells.js'
 import { severitySortValue } from '../../../shared/lib/gridSorts.js'
-import { FINDINGS_AGGREGATOR_OPTIONS } from '../constants.js'
-import StigPillStack from './StigPillStack.vue'
+import { FINDINGS_AGGREGATOR_OPTIONS, FINDINGS_AGGREGATORS } from '../constants.js'
+import PoamExport from './PoamExport.vue'
 import StigSelectorPanel from './StigSelectorPanel.vue'
 
 const props = defineProps({
+  collectionId: { type: [String, Number], required: true },
   rows: { type: Array, default: () => [] },
   visibleColumns: { type: Set, default: () => new Set(['cat', 'group', 'title', 'assets']) },
   isLoading: { type: Boolean, default: false },
   error: { type: [Object, null], default: null },
-  selectedStigId: { type: [String, null], default: null },
+  selectedBenchmarkId: { type: [String, null], default: null },
   aggregator: { type: String, default: 'groupId' },
   selectedRow: { type: Object, default: null },
   totalOccurrences: { type: Number, default: 0 },
@@ -51,10 +59,10 @@ const stigPopoverPt = {
 }
 
 const selectedStigTotals = computed(() => {
-  if (!props.selectedStigId) {
+  if (!props.selectedBenchmarkId) {
     return null
   }
-  const stig = (props.stigs ?? []).find(s => s.benchmarkId === props.selectedStigId)
+  const stig = (props.stigs ?? []).find(s => s.benchmarkId === props.selectedBenchmarkId)
   if (!stig) {
     return null
   }
@@ -79,39 +87,73 @@ function onPopoverSelectStig(benchmarkId) {
   stigPopover.value?.hide()
 }
 
-// Same geometry as AssetChecklistGrid: 15px per rendered line of clamped text
-// (1.05rem × 1.3 line-height at the 11px root) + 6px cell padding. itemSize
-// drives the virtual scroller; rows are pinned to it via --item-size below so
-// the scroller's position math (n × itemSize) stays correct.
-const { lineClamp, itemSize } = useGridDensity('findings-aggregated', 2, 6, 15)
+// Row geometry lives in useGridDensity's table. itemSize drives the virtual
+// scroller; rows are pinned to it via --item-size and the clamped text reads
+// --cell-line-height, so the scroller's position math (n × itemSize) holds.
+const { itemSize, gridStyle } = useGridDensity('findings-aggregated')
+
+const poamDialogVisible = ref(false)
+
+// The POA&M endpoint only aggregates by groupId/ruleId — disable the action in
+// cci mode (matches the legacy client) and explain why via the tooltip.
+const poamDisabled = computed(() => props.aggregator === FINDINGS_AGGREGATORS.CCI)
+
+const footerActions = computed(() => [
+  {
+    key: 'poam',
+    icon: 'pi pi-file-export',
+    iconColor: 'var(--color-action-green)',
+    label: 'Generate POA&M…',
+    title: poamDisabled.value
+      ? 'POA&M export is not available when aggregating by CCI'
+      : 'Generate a POA&M / eMASS spreadsheet',
+    disabled: poamDisabled.value,
+  },
+])
 
 function onFooterAction(key) {
-  if (key === 'export') {
-    dataTableRef.value?.exportCSV()
-  }
-  else if (key === 'refresh') {
-    emit('retry')
+  if (key === 'poam') {
+    poamDialogVisible.value = true
   }
 }
+
+// Keyed like visibleColumns so the searchable columns follow the aggregator
+const stigIds = r => (r.stigs ?? []).map(s => s.benchmarkId)
+const SEARCH_COLUMNS = {
+  cat: { field: 'severity', header: 'CAT', filterValues: r => catLabel(r.severity), quickSearch: false },
+  group: { field: 'groupId', header: 'Group' },
+  rule: { field: 'ruleId', header: 'Rule' },
+  cci: { field: 'cci', header: 'CCI' },
+  apAcronym: { field: 'apAcronym', header: 'AP Acronym', filterValues: r => r.apAcronym },
+  title: { field: 'title', header: 'Title' },
+  definition: { field: 'definition', header: 'Definition' },
+  stigs: { field: 'stigs', header: 'STIGs', filterValues: stigIds, multiple: true },
+}
+const searchColumns = computed(() => Object.entries(SEARCH_COLUMNS)
+  .filter(([key]) => props.visibleColumns.has(key))
+  .map(([, col]) => col))
+
+const { term: searchTerm, filters: gridFilters, filteredRows, isFiltered, filterColumns, valueOptions, highlightTerm } = useGridSearch(() => props.rows, searchColumns)
 
 function onRowSelect(event) {
   emit('select-finding', event.data)
 }
 
 const dataTablePt = {
-  tableContainer: { style: { height: '100%' } },
-  // table width:100% (not minWidth) — minWidth forces overflow when fixed columns sum past container.
+  // Body font size for the unclamped cells; the clamped .cell-text cells take
+  // theirs from the grid geometry via --cell-font-size.
+  ...compactTablePt(),
+  tableContainer: { style: 'background: var(--p-datatable-row-background); height: 100%;' },
   table: { style: { tableLayout: 'fixed', width: '100%' } },
-  // Pin rows to --item-size so virtual-scroll position math stays correct;
-  // overflow clipping happens per-cell (flexCellPt) since <tr> cannot clip.
   bodyRow: { style: { cursor: 'pointer', height: 'var(--item-size)', overflow: 'hidden' } },
-  footer: { style: { padding: '0', border: 'none' } },
 }
 
 const cellPt = {
   bodyCell: { style: { padding: '0.15rem 0.5rem', verticalAlign: 'top' } },
-  headerCell: { style: { padding: '0.4rem 0.5rem' } },
+  headerCell: { style: { padding: '0.4rem 0.5rem', borderRight: '1px solid var(--color-border-default)' } },
 }
+
+const centerCellPt = { ...cellPt, columnHeaderContent: { style: { justifyContent: 'center' } } }
 
 const flexCellPt = {
   bodyCell: {
@@ -121,86 +163,49 @@ const flexCellPt = {
       overflow: 'hidden',
     },
   },
-  headerCell: { style: { padding: '0.4rem 0.5rem' } },
+  headerCell: { style: { padding: '0.4rem 0.5rem', borderRight: '1px solid var(--color-border-default)' } },
 }
 </script>
 
 <template>
   <div class="agg-grid-panel">
-    <header class="agg-grid-panel__header">
-      <h3 class="agg-grid-panel__title">
-        Aggregated Findings
-      </h3>
-      <button
-        type="button"
-        class="agg-grid-panel__scope-trigger"
-        :class="{ 'agg-grid-panel__scope-trigger--all': !selectedStigId }"
-        :aria-haspopup="true"
-        title="Change STIG scope"
-        @click="toggleStigPopover"
-      >
-        <span v-if="selectedStigId" class="agg-grid-panel__scope-text">in {{ selectedStigId }}</span>
-        <span v-else class="agg-grid-panel__scope-text">across all collection STIGs</span>
-        <span v-if="selectedStigTotals" class="agg-grid-panel__scope-totals">
-          <span
-            class="scope-cat-pill scope-cat-pill--1"
-            :class="{ 'scope-cat-pill--zero': selectedStigTotals.cat1 === 0 }"
-          >{{ selectedStigTotals.cat1 }}</span>
-          <span
-            class="scope-cat-pill scope-cat-pill--2"
-            :class="{ 'scope-cat-pill--zero': selectedStigTotals.cat2 === 0 }"
-          >{{ selectedStigTotals.cat2 }}</span>
-          <span
-            class="scope-cat-pill scope-cat-pill--3"
-            :class="{ 'scope-cat-pill--zero': selectedStigTotals.cat3 === 0 }"
-          >{{ selectedStigTotals.cat3 }}</span>
-        </span>
-        <i class="pi pi-chevron-down agg-grid-panel__scope-caret" />
-      </button>
+    <div class="agg-grid-panel__inner">
+      <header class="agg-grid-panel__header">
+        <div class="agg-grid-panel__header-left">
+          <span class="agg-grid-panel__title" title="Aggregated Findings">
+            <i class="pi pi-flag-fill agg-grid-panel__title-icon" />
+            <span class="agg-grid-panel__title-text">Aggregated Findings</span>
+          </span>
+          <button
+            type="button"
+            class="agg-grid-panel__scope-trigger"
+            :class="{ 'agg-grid-panel__scope-trigger--all': !selectedBenchmarkId }"
+            :aria-haspopup="true"
+            title="Change STIG scope"
+            @click="toggleStigPopover"
+          >
+            <span class="toolbar-field__label agg-grid-panel__scope-prefix">STIG</span>
+            <span class="agg-grid-panel__scope-text">{{ selectedBenchmarkId ?? 'All STIGs' }}</span>
+            <span v-if="selectedStigTotals" class="agg-grid-panel__scope-totals">
+              <span
+                class="scope-cat-pill scope-cat-pill--1"
+                :class="{ 'scope-cat-pill--zero': selectedStigTotals.cat1 === 0 }"
+              >{{ selectedStigTotals.cat1 }}</span>
+              <span
+                class="scope-cat-pill scope-cat-pill--2"
+                :class="{ 'scope-cat-pill--zero': selectedStigTotals.cat2 === 0 }"
+              >{{ selectedStigTotals.cat2 }}</span>
+              <span
+                class="scope-cat-pill scope-cat-pill--3"
+                :class="{ 'scope-cat-pill--zero': selectedStigTotals.cat3 === 0 }"
+              >{{ selectedStigTotals.cat3 }}</span>
+            </span>
+            <i class="pi pi-chevron-down agg-grid-panel__scope-caret" />
+          </button>
+        </div>
 
-      <div class="agg-grid-panel__totals">
-        <span class="agg-grid-panel__totals-label">Overall</span>
-        <span class="header-cat-pill header-cat-pill--1" :title="`${stigTotals.cat1} CAT 1 findings across the collection`">
-          <span class="header-cat-pill__label">CAT 1</span>
-          <span class="header-cat-pill__value">{{ stigTotals.cat1 }}</span>
-        </span>
-        <span class="header-cat-pill header-cat-pill--2" :title="`${stigTotals.cat2} CAT 2 findings across the collection`">
-          <span class="header-cat-pill__label">CAT 2</span>
-          <span class="header-cat-pill__value">{{ stigTotals.cat2 }}</span>
-        </span>
-        <span class="header-cat-pill header-cat-pill--3" :title="`${stigTotals.cat3} CAT 3 findings across the collection`">
-          <span class="header-cat-pill__label">CAT 3</span>
-          <span class="header-cat-pill__value">{{ stigTotals.cat3 }}</span>
-        </span>
-      </div>
-    </header>
-
-    <Popover ref="stigPopover" :pt="stigPopoverPt" @show="onPopoverShow">
-      <div class="stig-dropdown-content">
-        <StigSelectorPanel
-          ref="stigSelectorRef"
-          :stigs="stigs"
-          :totals="stigTotals"
-          :selected-benchmark-id="selectedStigId"
-          :is-loading="isStigsLoading"
-          :error="stigsError"
-          @select-stig="onPopoverSelectStig"
-          @retry="emit('retry-stigs')"
-        />
-      </div>
-    </Popover>
-
-    <div v-if="error" class="agg-grid-panel__error">
-      <p>Couldn't load findings.</p>
-      <button type="button" class="agg-grid-panel__retry" @click="emit('retry')">
-        Retry
-      </button>
-    </div>
-
-    <template v-else>
-      <div class="agg-grid-panel__toolbar">
-        <label class="toolbar-field">
-          <span class="toolbar-field__label">Aggregator</span>
+        <label class="toolbar-field agg-grid-panel__aggregator">
+          <span class="toolbar-field__label">Aggregate by</span>
           <Select
             :model-value="aggregator"
             :options="FINDINGS_AGGREGATOR_OPTIONS"
@@ -210,125 +215,223 @@ const flexCellPt = {
             @update:model-value="(v) => emit('update:aggregator', v)"
           />
         </label>
-        <!-- min 2: the floor row (itemSize 36) must always fit one 2-line STIG
-             pill — StigPillStack's "always show at least one" invariant. -->
-        <DensityControls grid-key="findings-aggregated" :default-line-clamp="2" :min="2" class="toolbar-density" />
+
+        <DensityControls grid-key="findings-aggregated" class="agg-grid-panel__density" />
+      </header>
+
+      <GridToolbar>
+        <GridSearch v-model="searchTerm" label="Search findings" placeholder="Search findings..." />
+        <template #end>
+          <GridFilterButton v-model="gridFilters" :columns="filterColumns" :value-options="valueOptions" />
+        </template>
+      </GridToolbar>
+
+      <Popover ref="stigPopover" :pt="stigPopoverPt" @show="onPopoverShow">
+        <div class="stig-dropdown-content">
+          <StigSelectorPanel
+            ref="stigSelectorRef"
+            :stigs="stigs"
+            :totals="stigTotals"
+            :selected-benchmark-id="selectedBenchmarkId"
+            :is-loading="isStigsLoading"
+            :error="stigsError"
+            @select-stig="onPopoverSelectStig"
+            @retry="emit('retry-stigs')"
+          />
+        </div>
+      </Popover>
+
+      <div v-if="error" class="agg-grid-panel__error">
+        <p>Couldn't load findings.</p>
+        <button type="button" class="agg-grid-panel__retry" @click="emit('retry')">
+          Retry
+        </button>
       </div>
 
-      <DataTable
-        ref="dataTableRef"
-        :value="rows"
-        :loading="isLoading"
-        :selection="selectedRow"
-        selection-mode="single"
-        :data-key="aggregator"
-        sort-field="assetCount"
-        :sort-order="-1"
-        scrollable
-        scroll-height="flex"
-        :virtual-scroller-options="{ itemSize }"
-        striped-rows
-        class="agg-grid-panel__table"
-        :style="{ '--line-clamp': lineClamp, '--item-size': `${itemSize}px` }"
-        :pt="dataTablePt"
-        @row-select="onRowSelect"
-      >
-        <Column v-if="visibleColumns.has('cat')" field="severity" :sort-field="severitySortValue" header="CAT" sortable :style="{ width: '5rem', minWidth: '4.5rem' }" :pt="cellPt">
-          <template #body="{ data }">
-            <CatBadge :category="severityMap[data.severity] ?? 2" variant="label" />
-          </template>
-        </Column>
-        <Column v-if="visibleColumns.has('group')" field="groupId" header="Group" sortable :style="{ width: '8rem', minWidth: '6rem' }" :pt="cellPt">
-          <template #body="{ data }">
-            <span class="cell-text">{{ data.groupId }}</span>
-          </template>
-        </Column>
-        <Column v-if="visibleColumns.has('rule')" field="ruleId" header="Rule" sortable :style="{ width: '15rem', minWidth: '13rem' }" :pt="cellPt">
-          <template #body="{ data }">
-            <span class="cell-text">{{ data.ruleId }}</span>
-          </template>
-        </Column>
-        <Column v-if="visibleColumns.has('cci')" field="cci" header="CCI" sortable :style="{ width: '8rem', minWidth: '7rem' }" :pt="cellPt">
-          <template #body="{ data }">
-            <span class="cell-text">{{ data.cci }}</span>
-          </template>
-        </Column>
-        <Column v-if="visibleColumns.has('apAcronym')" field="apAcronym" header="AP Acronym" sortable :style="{ width: '11rem', minWidth: '9rem' }" :pt="cellPt">
-          <template #body="{ data }">
-            <span class="cell-text">{{ data.apAcronym }}</span>
-          </template>
-        </Column>
-        <Column v-if="visibleColumns.has('title')" field="title" header="Title" sortable :style="{ minWidth: '12rem' }" :pt="flexCellPt">
-          <template #body="{ data }">
-            <span class="cell-text cell-text--clamped" :title="data.title">{{ data.title }}</span>
-          </template>
-        </Column>
-        <Column v-if="visibleColumns.has('definition')" field="definition" header="Definition" sortable :style="{ minWidth: '12rem' }" :pt="flexCellPt">
-          <template #body="{ data }">
-            <span class="cell-text cell-text--clamped" :title="data.definition">{{ data.definition }}</span>
-          </template>
-        </Column>
-        <Column field="assetCount" header="Assets" sortable :style="{ width: '7rem', minWidth: '6.5rem' }" :pt="cellPt">
-          <template #body="{ data }">
-            <span class="cell-asset-count">{{ data.assetCount }}</span>
-          </template>
-        </Column>
-        <Column v-if="visibleColumns.has('stigs')" header="STIGs" :style="{ width: '11rem', minWidth: '10rem' }" :pt="flexCellPt">
-          <template #body="{ data }">
-            <StigPillStack :stigs="data.stigs ?? []" :item-size="itemSize" />
-          </template>
-        </Column>
-
-        <template #empty>
-          <div class="agg-grid-empty">
-            No findings match the current scope.
-          </div>
-        </template>
-
-        <template #footer>
-          <StatusFooter
-            :metrics="[]"
-            :total-count="rows.length"
-            total-label="findings"
-            :show-refresh="true"
-            :show-export="true"
-            :actions="[
-              { key: 'poam', icon: 'pi pi-file-export', label: 'Generate POA&M…', title: 'Generate POA&M (coming soon)', disabled: true },
-            ]"
-            @action="onFooterAction"
-          >
-            <template #right-extra>
-              <span class="occurrences" title="Sum of asset counts across visible findings">
-                <i class="pi pi-database occurrences__icon" />
-                <span class="occurrences__value">{{ totalOccurrences }}</span>
-                <span class="occurrences__label">occurrences</span>
-              </span>
+      <div v-else class="table-container">
+        <DataTable
+          ref="dataTableRef"
+          :value="filteredRows"
+          :loading="isLoading"
+          :selection="selectedRow"
+          selection-mode="single"
+          export-filename="Findings"
+          :data-key="aggregator"
+          sort-field="assetCount"
+          :sort-order="-1"
+          scrollable
+          scroll-height="flex"
+          resizable-columns
+          column-resize-mode="fit"
+          :virtual-scroller-options="{ itemSize }"
+          striped-rows
+          class="agg-grid-panel__table"
+          :style="gridStyle"
+          :pt="dataTablePt"
+          @row-select="onRowSelect"
+        >
+          <Column v-if="visibleColumns.has('cat')" field="severity" :sort-field="severitySortValue" header="CAT" sortable :style="{ width: '5rem', minWidth: '4.5rem' }" :pt="centerCellPt">
+            <template #body="{ data }">
+              <CatBadge :category="severityMap[data.severity] ?? 2" variant="label" centered />
             </template>
-          </StatusFooter>
-        </template>
-      </DataTable>
-    </template>
+          </Column>
+          <Column v-if="visibleColumns.has('group')" field="groupId" header="Group" sortable :style="{ width: '8rem', minWidth: '6rem' }" :pt="cellPt">
+            <template #body="{ data }">
+              <span class="cell-text"><HighlightText :text="data.groupId" :term="highlightTerm('groupId')" /></span>
+            </template>
+          </Column>
+          <Column v-if="visibleColumns.has('rule')" field="ruleId" header="Rule" sortable :style="{ width: '15rem', minWidth: '13rem' }" :pt="cellPt">
+            <template #body="{ data }">
+              <span class="cell-text"><HighlightText :text="data.ruleId" :term="highlightTerm('ruleId')" /></span>
+            </template>
+          </Column>
+          <Column v-if="visibleColumns.has('cci')" field="cci" header="CCI" sortable :style="{ width: '8rem', minWidth: '7rem' }" :pt="cellPt">
+            <template #body="{ data }">
+              <span class="cell-text"><HighlightText :text="data.cci" :term="highlightTerm('cci')" /></span>
+            </template>
+          </Column>
+          <Column v-if="visibleColumns.has('apAcronym')" field="apAcronym" header="AP Acronym" sortable :style="{ width: '11rem', minWidth: '9rem' }" :pt="cellPt">
+            <template #body="{ data }">
+              <span class="cell-text"><HighlightText :text="data.apAcronym" :term="highlightTerm('apAcronym')" /></span>
+            </template>
+          </Column>
+          <Column v-if="visibleColumns.has('title')" field="title" header="Title" sortable :style="{ width: '14rem', minWidth: '5rem' }" :pt="flexCellPt">
+            <template #body="{ data }">
+              <span class="cell-text cell-text--clamped" :title="data.title"><HighlightText :text="data.title" :term="highlightTerm('title')" /></span>
+            </template>
+          </Column>
+          <Column v-if="visibleColumns.has('definition')" field="definition" header="Definition" sortable :style="{ minWidth: '12rem' }" :pt="flexCellPt">
+            <template #body="{ data }">
+              <span class="cell-text cell-text--clamped" :title="data.definition"><HighlightText :text="data.definition" :term="highlightTerm('definition')" /></span>
+            </template>
+          </Column>
+          <Column field="assetCount" header="Assets" sortable :style="{ width: '7rem', minWidth: '6.5rem' }" :pt="cellPt">
+            <template #body="{ data }">
+              <span class="cell-asset-count">{{ data.assetCount }}</span>
+            </template>
+          </Column>
+          <Column v-if="visibleColumns.has('stigs')" header="STIGs" field="stigs" :style="{ minWidth: '16rem' }" :pt="flexCellPt">
+            <template #body="{ data }">
+              <span class="cell-text cell-text--clamped" :title="(data.stigs ?? []).map(s => s.benchmarkId).join(', ')"><HighlightText :text="(data.stigs ?? []).map(s => s.benchmarkId).join(', ') || '—'" :term="highlightTerm('stigs')" /></span>
+            </template>
+          </Column>
+
+          <template #empty>
+            <div class="agg-grid-empty">
+              {{ isFiltered && rows.length ? 'No findings match the current search and filters.' : 'No findings match the current scope.' }}
+            </div>
+          </template>
+
+          <template #footer>
+            <StatusFooter
+              :dt="dataTableRef"
+              :metrics="[]"
+              :total-count="rows.length"
+              :filtered-count="isFiltered ? filteredRows.length : null"
+              total-label="findings"
+              :show-refresh="true"
+              :show-export="true"
+              :actions="footerActions"
+              @refresh="emit('retry')"
+              @action="onFooterAction"
+            >
+              <template #right-extra>
+                <span class="cat-totals" title="CAT 1 / 2 / 3 findings across the collection">
+                  <span class="cat-total cat-total--1">
+                    <span class="cat-total__label">CAT 1</span>
+                    <span class="cat-total__value">{{ stigTotals.cat1 }}</span>
+                  </span>
+                  <span class="cat-total cat-total--2">
+                    <span class="cat-total__label">CAT 2</span>
+                    <span class="cat-total__value">{{ stigTotals.cat2 }}</span>
+                  </span>
+                  <span class="cat-total cat-total--3">
+                    <span class="cat-total__label">CAT 3</span>
+                    <span class="cat-total__value">{{ stigTotals.cat3 }}</span>
+                  </span>
+                </span>
+                <span class="footer-divider" />
+                <span class="occurrences" title="Sum of asset counts across visible findings">
+                  <i class="pi pi-database occurrences__icon" />
+                  <span class="occurrences__value">{{ totalOccurrences }}</span>
+                  <span class="occurrences__label">occurrences</span>
+                </span>
+              </template>
+            </StatusFooter>
+          </template>
+        </DataTable>
+      </div>
+    </div>
+
+    <PoamExport
+      v-model:visible="poamDialogVisible"
+      :collection-id="collectionId"
+      :aggregator="aggregator"
+      :benchmark-id="selectedBenchmarkId"
+    />
   </div>
 </template>
 
 <style scoped>
 .agg-grid-panel {
   height: 100%;
+  overflow-x: auto;
+  overflow-y: hidden;
+  background: var(--color-background-dark);
+  border: 1px solid var(--color-border-default);
+  border-radius: 6px;
+}
+
+/* The scrollable content. It never shrinks below min-width; once the panel is
+   narrower, the panel's overflow-x scrolls this whole stack — header, table,
+   and footer — together as one unit. No responsive chrome collapsing.
+   The floor is set by the widest column set (ruleId + All STIGs: 41rem of
+   fixed-width columns + 16rem for the STIGs column) — the table's fixed
+   layout ignores cell min-width (the columns' minWidths are column-resize
+   floors only), so this is what keeps the flexible Definition/STIGs columns
+   from collapsing to slivers. */
+.agg-grid-panel__inner {
+  height: 100%;
+  min-width: 57rem;
   display: flex;
   flex-direction: column;
   overflow: hidden;
-  background: var(--color-background-darkest);
-  border-right: 1px solid var(--color-border-light);
 }
 
 .agg-grid-panel__header {
   display: flex;
   align-items: center;
-  gap: 0.5rem;
-  padding: 0.5rem 0.6rem;
+  flex-wrap: nowrap;
+  gap: 0.6rem;
+  padding: 0.5rem 0.75rem;
   background: var(--color-background-dark);
   border-bottom: 1px solid var(--color-border-default);
-  min-height: 44px;
+  flex-shrink: 0;
+}
+
+.agg-grid-panel__header > * {
+  flex-shrink: 0;
+}
+
+.agg-grid-panel__header-left {
+  display: flex;
+  align-items: center;
+  gap: 0.5rem;
+}
+
+.agg-grid-panel__aggregator {
+  flex-shrink: 0;
+}
+
+.agg-grid-panel__density {
+  margin-left: auto;
+  flex-shrink: 0;
+}
+
+.agg-grid-panel__title-icon {
+  color: var(--color-primary-highlight);
+  font-size: var(--text-md);
+  margin-right: 0.35rem;
 }
 
 .agg-grid-panel__scope-totals {
@@ -347,7 +450,7 @@ const flexCellPt = {
   min-width: 1.7rem;
   padding: 0.1rem 0.4rem;
   border-radius: 3px;
-  font-size: 0.95rem;
+  font-size: var(--text-md);
   font-weight: 700;
   font-variant-numeric: tabular-nums;
   color: var(--color-text-dark);
@@ -365,81 +468,84 @@ const flexCellPt = {
   opacity: 0.6;
 }
 
-.agg-grid-panel__totals {
+.cat-totals {
   display: inline-flex;
   align-items: center;
-  gap: 0.4rem;
-  margin-left: auto;
+  gap: 0.35rem;
+  flex-shrink: 0;
+  white-space: nowrap;
 }
 
-.agg-grid-panel__totals-label {
-  font-size: 0.9rem;
-  font-weight: 600;
-  text-transform: uppercase;
-  letter-spacing: 0.06em;
-  color: var(--color-text-dim);
-  margin-right: 0.15rem;
-}
-
-.header-cat-pill {
+.cat-total {
   display: inline-flex;
   align-items: center;
-  gap: 0.4rem;
-  padding: 0.2rem 0.6rem;
+  gap: 0.3rem;
+  padding: 0.1rem 0.45rem;
   border-radius: 4px;
   border: 1px solid;
   background: color-mix(in srgb, var(--color-background-darkest) 60%, transparent);
   line-height: 1.2;
 }
 
-.header-cat-pill--1 { border-color: var(--color-cat1); }
-.header-cat-pill--2 { border-color: var(--color-cat2); }
-.header-cat-pill--3 { border-color: var(--color-cat3); }
+.cat-total--1 { border-color: var(--color-cat1); }
+.cat-total--2 { border-color: var(--color-cat2); }
+.cat-total--3 { border-color: var(--color-cat3); }
 
-.header-cat-pill__label {
-  font-size: 1rem;
+.cat-total__label {
+  font-size: var(--text-md);
   font-weight: 700;
-  letter-spacing: 0.04em;
+  letter-spacing: 0.03em;
 }
 
-.header-cat-pill--1 .header-cat-pill__label { color: var(--color-cat1); }
-.header-cat-pill--2 .header-cat-pill__label { color: var(--color-cat2); }
-.header-cat-pill--3 .header-cat-pill__label { color: var(--color-cat3); }
+.cat-total--1 .cat-total__label { color: var(--color-cat1); }
+.cat-total--2 .cat-total__label { color: var(--color-cat2); }
+.cat-total--3 .cat-total__label { color: var(--color-cat3); }
 
-.header-cat-pill__value {
-  font-size: 1.15rem;
+.cat-total__value {
+  font-size: var(--text-md);
   font-weight: 700;
   font-variant-numeric: tabular-nums;
   color: var(--color-text-bright);
 }
 
+.footer-divider {
+  width: 1px;
+  height: 1.1rem;
+  background: var(--color-border-default);
+  margin: 0 0.15rem;
+}
+
 .agg-grid-panel__title {
+  display: inline-flex;
+  align-items: center;
   margin: 0;
-  font-size: 1.1rem;
-  font-weight: 600;
-  color: var(--color-text-primary);
+  font-size: var(--text-lg);
+  font-weight: 700;
+  color: var(--color-text-bright);
   letter-spacing: 0.02em;
+  white-space: nowrap;
+  flex-shrink: 0;
 }
 
 .agg-grid-panel__scope-trigger {
   display: inline-flex;
   align-items: center;
-  gap: 0.55rem;
-  font-size: 1.1rem;
+  gap: 0.45rem;
+  font-size: var(--text-lg);
   color: var(--color-text-primary);
-  background: color-mix(in srgb, var(--color-background-darkest) 65%, var(--color-background-light));
+  background: var(--color-background-light);
   border: 1px solid var(--color-border-default);
-  border-radius: 5px;
-  padding: 0.25rem 0.55rem 0.25rem 0.7rem;
+  border-radius: 6px;
+  padding: 0.3rem 0.55rem 0.3rem 0.6rem;
   cursor: pointer;
   line-height: 1.2;
-  max-width: 100%;
+  min-width: 0;
+  flex: 0 1 auto;
   transition: background-color 120ms ease, border-color 120ms ease, color 120ms ease, box-shadow 120ms ease;
 }
 
 .agg-grid-panel__scope-trigger:hover {
-  background: var(--color-background-light);
-  border-color: var(--color-primary-highlight);
+  border-color: var(--color-border-hover);
   color: var(--color-text-bright);
 }
 
@@ -449,20 +555,27 @@ const flexCellPt = {
   box-shadow: 0 0 0 2px color-mix(in srgb, var(--color-primary-highlight) 35%, transparent);
 }
 
-.agg-grid-panel__scope-trigger--all .agg-grid-panel__scope-text {
-  font-style: italic;
+.agg-grid-panel__scope-prefix {
   color: var(--color-text-dim);
+  flex-shrink: 0;
 }
 
 .agg-grid-panel__scope-text {
+  font-weight: 600;
+  color: var(--color-text-bright);
   overflow: hidden;
   text-overflow: ellipsis;
   white-space: nowrap;
 }
 
+.agg-grid-panel__scope-trigger--all .agg-grid-panel__scope-text {
+  font-weight: 500;
+  color: var(--color-text-primary);
+}
+
 .agg-grid-panel__scope-caret {
-  font-size: 0.8em;
-  opacity: 0.7;
+  font-size: var(--icon-xs);
+  color: var(--color-text-dim);
   flex-shrink: 0;
   margin-left: 0.1rem;
 }
@@ -478,7 +591,7 @@ const flexCellPt = {
   padding: 1rem;
   text-align: center;
   color: var(--color-text-error);
-  font-size: 1rem;
+  font-size: var(--text-md);
 }
 
 .agg-grid-panel__retry {
@@ -491,35 +604,34 @@ const flexCellPt = {
   cursor: pointer;
 }
 
-.agg-grid-panel__toolbar {
-  display: flex;
-  align-items: center;
-  gap: 0.75rem;
-  padding: 0.4rem 0.6rem;
-  background: color-mix(in srgb, var(--color-background-dark) 70%, var(--color-background-darkest));
-  border-bottom: 1px solid var(--color-border-light);
-}
-
 .toolbar-field {
-  display: flex;
+  display: inline-flex;
   align-items: center;
   gap: 0.4rem;
-  font-size: 1.2rem;
   color: var(--color-text-dim);
+  white-space: nowrap;
 }
 
+/* Matches the app's standard header control label (see RevisionSelect). */
 .toolbar-field__label {
   text-transform: uppercase;
-  letter-spacing: 0.05em;
-  font-size: 1rem;
+  letter-spacing: 0.04em;
+  font-size: var(--text-md);
+  font-weight: 700;
+  white-space: nowrap;
 }
 
 .toolbar-field__select {
-  min-width: 7rem;
+  min-width: 8rem;
 }
 
-.toolbar-density {
-  margin-left: auto;
+.table-container {
+  flex: 1;
+  min-height: 0;
+  overflow: hidden;
+  display: flex;
+  flex-direction: column;
+  user-select: none;
 }
 
 .agg-grid-panel__table {
@@ -527,9 +639,11 @@ const flexCellPt = {
   min-height: 0;
 }
 
+/* Size and line height come from the grid geometry (useGridDensity textSize),
+   so N clamped lines fill exactly N rows. */
 .cell-text {
-  font-size: 1.05rem;
-  line-height: 1.3;
+  font-size: var(--cell-font-size);
+  line-height: var(--cell-line-height, 1.3);
   color: var(--color-text-primary);
 }
 
@@ -550,7 +664,7 @@ const flexCellPt = {
   display: inline-block;
   width: 100%;
   text-align: center;
-  font-size: 1rem;
+  font-size: var(--text-md);
   font-variant-numeric: tabular-nums;
   font-weight: 600;
   color: var(--color-text-bright);
@@ -564,7 +678,9 @@ const flexCellPt = {
   background: color-mix(in srgb, var(--color-primary-highlight) 8%, transparent);
   border: 1px solid color-mix(in srgb, var(--color-primary-highlight) 14%, transparent);
   border-radius: 2px;
-  font-size: 1rem;
+  font-size: var(--text-md);
+  flex-shrink: 0;
+  white-space: nowrap;
 }
 
 .occurrences__icon {
@@ -585,18 +701,5 @@ const flexCellPt = {
   padding: 3rem;
   text-align: center;
   color: var(--color-text-dim);
-}
-
-:deep(.p-datatable-thead > tr > th) {
-  background: var(--color-background-dark);
-  color: var(--color-text-bright);
-  font-size: 1.1rem;
-  font-weight: 600;
-  letter-spacing: 0.02em;
-  border-bottom: 1px solid var(--color-border-default);
-}
-
-:deep(.p-datatable-tbody > tr:hover) {
-  background: var(--color-background-light) !important;
 }
 </style>

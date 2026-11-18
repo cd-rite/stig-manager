@@ -1,6 +1,7 @@
 import { createRouter, createWebHashHistory, createWebHistory } from 'vue-router'
 import { getLastStigLibraryUrl } from '../features/STIGLibrary/lastVisited.js'
-import { isAppDataEnabled } from '../shared/lib/featureFlags.js'
+import { isAppDataEnabled, isLogStreamEnabled } from '../shared/lib/featureFlags.js'
+import { pickLabelFilterQuery } from '../shared/lib/labelFilters.js'
 import { navigationGuard } from './navigationGuards.js'
 
 // Lazy load components
@@ -13,6 +14,7 @@ const StigManage = () => import('../features/AppManagement/STIGManage/components
 const ServiceJobs = () => import('../features/AppManagement/ServiceJobs/components/ServiceJobs.vue')
 const AppInfo = () => import('../features/AppManagement/Appinfo/components/AppInfo.vue')
 const ExportImportManage = () => import('../features/AppManagement/Appdata/components/AppData.vue')
+const LogStream = () => import('../features/AppManagement/LogStream/components/LogStream.vue')
 const StigLibrary = () => import('../features/STIGLibrary/components/StigLibrary.vue')
 const AppManagement = () => import('../features/AppManagement/components/AppManagement.vue')
 const CollectionsAdmin = () => import('../features/AppManagement/Collections/components/Collections.vue')
@@ -22,6 +24,13 @@ const CollectionReview = () => import('../features/CollectionReview/components/C
 const NotFound = () => import('../features/NotFound/components/NotFound.vue')
 
 const EmptyComponent = { template: '<div><router-view></router-view></div>' }
+
+// Collection-name crumb; carries the label filter back to the Collection dashboard
+const collectionCrumb = {
+  label: (route, getCollectionName) => getCollectionName(route.params.collectionId),
+  route: route => ({ name: 'collection', params: { collectionId: route.params.collectionId }, query: pickLabelFilterQuery(route.query) }),
+  pickerType: 'collection',
+}
 
 const routes = [
   {
@@ -36,14 +45,11 @@ const routes = [
     meta: {
       requiresCollectionGrant: true,
       collectionView: true,
+      // shows the collection label filter after the breadcrumb (MenuBar); tabs inherit it
+      labelFilter: true,
       breadcrumbs: [
         { label: 'Collections', route: { name: 'collections' } },
-
-        {
-          label: (route, getCollectionName) => getCollectionName(route.params.collectionId),
-          route: route => ({ name: 'collection', params: { collectionId: route.params.collectionId } }),
-          pickerType: 'collection',
-        },
+        collectionCrumb,
       ],
     },
     children: [
@@ -86,7 +92,7 @@ const routes = [
         name: 'collection-management',
         component: EmptyComponent,
         props: true,
-        meta: { minRoleId: 3, breadcrumbs: [{ label: 'Management' }] },
+        meta: { minRoleId: 3, labelFilter: false, breadcrumbs: [{ label: 'Management' }] },
       },
     ],
   },
@@ -98,11 +104,7 @@ const routes = [
       requiresCollectionGrant: true,
       breadcrumbs: [
         { label: 'Collections', route: { name: 'collections' } },
-        {
-          label: (route, getCollectionName) => getCollectionName(route.params.collectionId),
-          route: route => ({ name: 'collection', params: { collectionId: route.params.collectionId } }),
-          pickerType: 'collection',
-        },
+        collectionCrumb,
         { label: (route, _, asset) => asset.value?.name || `Asset ${route.params.assetId}` },
         { label: route => route.params.benchmarkId || 'STIG', isDropdown: true, dropdownType: 'stig' },
         { label: route => route.params.revisionStr, isDropdown: true, dropdownType: 'revision' },
@@ -115,13 +117,10 @@ const routes = [
     component: CollectionReview,
     meta: {
       requiresCollectionGrant: true,
+      labelFilter: true,
       breadcrumbs: [
         { label: 'Collections', route: { name: 'collections' } },
-        {
-          label: (route, getCollectionName) => getCollectionName(route.params.collectionId),
-          route: route => ({ name: 'collection', params: { collectionId: route.params.collectionId } }),
-          pickerType: 'collection',
-        },
+        collectionCrumb,
         { label: route => route.params.benchmarkId || 'STIG', isDropdown: true, dropdownType: 'stig' },
         { label: route => route.params.revisionStr, isDropdown: true, dropdownType: 'revision' },
       ],
@@ -131,7 +130,7 @@ const routes = [
     path: '/collections',
     name: 'collections',
     component: MetaCollectionView,
-    meta: { breadcrumbs: [{ label: 'Collections' }] },
+    meta: { collectionFilter: true, breadcrumbs: [{ label: 'Collections' }] },
   },
   {
     path: '/app-management',
@@ -186,6 +185,12 @@ const routes = [
         component: ExportImportManage,
         meta: { isEnabled: isAppDataEnabled, disabledRedirect: 'app-management', breadcrumbs: [{ label: 'Export/Import Data' }] },
       },
+      {
+        path: 'log-stream',
+        name: 'admin-log-stream',
+        component: LogStream,
+        meta: { isEnabled: isLogStreamEnabled, disabledRedirect: 'app-management', breadcrumbs: [{ label: 'Log Stream' }] },
+      },
     ],
   },
   {
@@ -193,7 +198,11 @@ const routes = [
     name: 'stig-library',
     component: StigLibrary,
     meta: { breadcrumbs: [{ label: 'STIG Library' }] },
-    beforeEnter: () => {
+    beforeEnter: (to, from) => {
+      // Restore the last view only when entering from outside the library (e.g. nav rail), not from the breadcrumb
+      if (from.name?.startsWith('stig-library')) {
+        return
+      }
       const last = getLastStigLibraryUrl()
       if (last && last !== '/stig-library') {
         return last
@@ -218,21 +227,8 @@ const routes = [
     meta: { breadcrumbs: [{ label: 'What\'s New' }] },
   },
   {
-    path: '/assets/:assetId',
-    name: 'asset-review',
-    component: () => import('../features/AssetReview/components/AssetReview.vue'),
-  },
-  {
     path: '/library',
     redirect: { name: 'stig-library' },
-  },
-  {
-    path: '/settings',
-    name: 'settings',
-  },
-  {
-    path: '/support',
-    name: 'support',
   },
   {
     path: '/:pathMatch(.*)*',
@@ -247,7 +243,7 @@ if (import.meta.env.DEV) {
 }
 else {
   // Change when nextgen client is served from root instead of /client-v2
-  historyBase = STIGMAN.Env.pathPrefix ? `${STIGMAN.Env.pathPrefix}client-v2/` : null
+  historyBase = STIGMAN.Env.historyBase ? `${STIGMAN.Env.historyBase}client-v2/` : null
 }
 
 const router = createRouter({

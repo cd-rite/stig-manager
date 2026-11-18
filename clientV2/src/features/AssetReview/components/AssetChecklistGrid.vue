@@ -1,22 +1,22 @@
 <script setup>
-import { computed, inject, onMounted, ref, toRefs, watch } from 'vue'
+import { computed, ref, toRefs, watch } from 'vue'
 import { useRoute } from 'vue-router'
 
 import ReviewEditPopover from '../../../components/common/ReviewEditPopover.vue'
+import { fetchReview, patchReview, putReview } from '../../../shared/api/reviewsApi.js'
 import { useAsyncState } from '../../../shared/composables/useAsyncState.js'
-import { statusPayloadForAction } from '../../../shared/lib/reviewFormUtils.js'
-import { patchReview, putReview } from '../../../shared/api/reviewsApi.js'
+import { useColumnVisibility } from '../../../shared/composables/useColumnVisibility.js'
 import { useGridDensity } from '../../../shared/composables/useGridDensity.js'
+import { useGridSearch } from '../../../shared/composables/useGridSearch.js'
+import { getEngineDisplay, getResultDisplay } from '../../../shared/lib/checklistUtils.js'
+import { capitalize, catLabel, statusText } from '../../../shared/lib/exportCells.js'
+import { statusPayloadForAction } from '../../../shared/lib/reviewFormUtils.js'
+import { useBulkReviewStatus } from '../composables/useBulkReviewStatus.js'
 import AssetChecklistGridHeader from './AssetChecklistGridHeader.vue'
 import AssetChecklistGridTable from './AssetChecklistGridTable.vue'
-import { useBulkReviewStatus } from '../composables/useBulkReviewStatus.js'
 import BulkStatusConfirmModal from './BulkStatusConfirmModal.vue'
 
 const props = defineProps({
-  searchFilter: {
-    type: String,
-    default: '',
-  },
   gridData: {
     type: Array,
     default: () => [],
@@ -67,7 +67,7 @@ const props = defineProps({
   },
 })
 
-const emit = defineEmits(['update:searchFilter', 'review-saved', 'refresh'])
+const emit = defineEmits(['review-saved', 'review-loaded', 'refresh'])
 
 const { selectRule } = props
 
@@ -99,9 +99,26 @@ const {
   onApplied: () => emit('refresh'),
 })
 
-function onVisibleRowsChange(rows) {
-  visibleRows.value = rows ?? []
-}
+// Quick search covers the text columns whether shown or not, as before
+const { term: searchFilter, filters: gridFilters, filteredRows, isFiltered, filterColumns, valueOptions, highlightTerm } = useGridSearch(() => props.gridData, [
+  { field: 'groupId', header: 'Group' },
+  { field: 'ruleId', header: 'Rule Id' },
+  { field: 'ruleTitle', header: 'Rule Title' },
+  { field: 'groupTitle', header: 'Group Title' },
+  { field: 'detail', header: 'Detail' },
+  { field: 'comment', header: 'Comment' },
+  { field: 'username', header: 'User', searchText: r => [r.username, r.status?.user?.username].filter(Boolean).join(' ') },
+  { field: 'engineInfo', header: 'Engine product', searchText: r => [r.resultEngine?.product, r.resultEngine?.type, r.resultEngine?.version].filter(Boolean).join(' ') },
+  { field: 'severity', header: 'CAT', filterValues: r => catLabel(r.severity), quickSearch: false },
+  { field: 'result', header: 'Result', filterValues: r => getResultDisplay(r.result), quickSearch: false },
+  { field: 'resultEngine', header: 'Engine', filterValues: r => capitalize(getEngineDisplay(r)), quickSearch: false },
+  { field: 'status', header: 'Status', filterValues: r => statusText(r.status), quickSearch: false },
+])
+
+// Bulk submit/accept act on the rows left after search and filters
+watch(filteredRows, (rows) => {
+  visibleRows.value = rows
+}, { immediate: true })
 
 const pendingAction = ref(null)
 
@@ -126,7 +143,11 @@ const activePlan = computed(() => {
 
 const activeSkipLines = computed(() => activePlan.value?.skipLines ?? [])
 
+// The batch ends in a checklist reload, as Refresh does (see onRefresh).
 function onBulkAction(action) {
+  if (blockIfUnsaved()) {
+    return
+  }
   pendingAction.value = action
 }
 
@@ -148,12 +169,11 @@ const selectedRow = computed(() => {
   return ruleLookupMap.value.get(selectedRuleId.value) ?? null
 })
 const reviewEditPopover = ref()
-const popoverAnchor = ref(null)
 const editingRow = ref(null)
 
 const currentReview = computed(() => gridData.value.find(r => r.ruleId === editingRow.value?.ruleId) ?? null)
 
-const { isLoading: isSavingReview, execute: executeSaveReview } = useAsyncState(
+const { isLoading: isSavingReview, error: saveError, execute: executeSaveReview } = useAsyncState(
   async ({ ruleId, result, detail, comment, status }) => {
     const row = gridData.value.find(r => r.ruleId === ruleId)
     const resultChanged = row ? result !== row.result : true
@@ -168,15 +188,21 @@ const { isLoading: isSavingReview, execute: executeSaveReview } = useAsyncState(
     emit('review-saved', { ...saved, ruleId })
     return saved
   },
-  { immediate: false },
+  // The popover stays open and shows a failed save inline.
+  { immediate: false, onError: null },
 )
 
 const { isLoading: isSavingStatus, execute: executeSaveStatus } = useAsyncState(
   async ({ ruleId, actionType }) => {
     const status = statusPayloadForAction(actionType)
-    if (status === null) return null
-    const saved = await patchReview(collectionId.value, assetId.value, ruleId, { status })
-    emit('review-saved', { ...saved, ruleId })
+    if (status === null) { return null }
+    const savedAssetId = assetId.value
+    const saved = await patchReview(collectionId.value, savedAssetId, ruleId, { status })
+    // Submit and Accept don't hold the reviewer here, so the grid may show
+    // another asset by now; rows merge by ruleId and would take this review.
+    if (String(assetId.value) === String(savedAssetId)) {
+      emit('review-saved', { ...saved, ruleId })
+    }
     return saved
   },
   { immediate: false },
@@ -185,7 +211,7 @@ const { isLoading: isSavingStatus, execute: executeSaveStatus } = useAsyncState(
 const isSaving = computed(() => isSavingReview.value || isSavingStatus.value)
 
 function onPopoverSave(payload) {
-  if (!editingRow.value) return
+  if (!editingRow.value) { return }
   executeSaveReview({
     ruleId: payload.ruleId,
     result: payload.result,
@@ -196,57 +222,43 @@ function onPopoverSave(payload) {
 }
 
 function onPopoverStatusAction(payload) {
-  if (!editingRow.value) return
+  if (!editingRow.value) { return }
   executeSaveStatus({ ruleId: payload.ruleId, actionType: payload.actionType })
 }
 
 const route = useRoute()
 
+// CSV export basename, matching the legacy client's `${assetName}-${benchmarkId}`.
+const exportFilename = computed(() =>
+  `${props.asset?.name ?? 'asset'}-${route.params.benchmarkId ?? 'stig'}`,
+)
+
 const TOGGLEABLE_COLUMNS = [
-  { field: 'groupTitle', header: 'Group Title' },
+  { field: 'groupId', header: 'Group' },
+  { field: 'ruleId', header: 'Rule Id', defaultHidden: true },
   { field: 'ruleTitle', header: 'Rule Title' },
+  { field: 'groupTitle', header: 'Group Title', defaultHidden: true },
   { field: 'detail', header: 'Detail' },
   { field: 'comment', header: 'Comment' },
   { field: 'touchTs', icon: 'pi pi-clock' },
 ]
 
-const DISPLAY_MODE_ID_FIELD = {
-  groupRule: 'groupId',
-  groupGroup: 'groupId',
-  ruleRule: 'ruleId',
+// Group/Rule Display menu presets; each sets only these four columns
+const DISPLAY_PRESETS = {
+  groupRule: { groupId: true, ruleId: false, ruleTitle: true, groupTitle: false },
+  groupGroup: { groupId: true, ruleId: false, ruleTitle: false, groupTitle: true },
+  ruleRule: { groupId: false, ruleId: true, ruleTitle: true, groupTitle: false },
 }
 
-const DISPLAY_MODE_TITLE_FIELD = {
-  groupRule: 'ruleTitle',
-  groupGroup: 'groupTitle',
-  ruleRule: 'ruleTitle',
-}
+const { selectedColumns, visibleFields: shownFields, setShown } = useColumnVisibility(TOGGLEABLE_COLUMNS, 'assetChecklistGrid.columns')
 
-const selectedColumns = ref(TOGGLEABLE_COLUMNS.filter(c => c.field !== 'groupTitle'))
-const displayMode = ref('groupRule')
+const activePreset = computed(() => Object.keys(DISPLAY_PRESETS).find(key =>
+  Object.entries(DISPLAY_PRESETS[key]).every(([field, shown]) => shownFields.value.has(field) === shown),
+) ?? null)
 
-watch(displayMode, (mode) => {
-  const titleField = DISPLAY_MODE_TITLE_FIELD[mode]
-  selectedColumns.value = TOGGLEABLE_COLUMNS.filter(c => {
-    if (c.field === 'groupTitle' || c.field === 'ruleTitle') return c.field === titleField
-    return selectedColumns.value.some(s => s.field === c.field)
-  })
-})
+const visibleFields = computed(() => new Set(['severity', 'result', 'resultEngine', 'status', ...shownFields.value]))
 
-const visibleFields = computed(() => {
-  const fields = new Set(['severity', 'result', 'resultEngine', 'status'])
-  const idField = DISPLAY_MODE_ID_FIELD[displayMode.value]
-  if (idField) fields.add(idField)
-  for (const col of selectedColumns.value) fields.add(col.field)
-  return fields
-})
-
-const { lineClamp, itemSize } = useGridDensity('asset-review-checklist', 3, 6, 15)
-
-const localSearchFilter = computed({
-  get: () => props.searchFilter,
-  set: (val) => emit('update:searchFilter', val)
-})
+const { itemSize, gridStyle } = useGridDensity('asset-review-checklist')
 
 watch([
   () => route.params.collectionId,
@@ -254,44 +266,56 @@ watch([
   () => route.params.benchmarkId,
   () => route.params.revisionStr,
 ], () => {
-  localSearchFilter.value = ''
+  searchFilter.value = ''
+  // The router reuses this component across assets, so an open row editor
+  // (and any unsaved edits in it) would otherwise carry over to the new asset.
+  if (editingRow.value) {
+    reviewEditPopover.value?.hide()
+    editingRow.value = null
+  }
 })
 
-function openRowEditor(event, rowData) {
-  const isSameRow = editingRow.value?.ruleId === rowData.ruleId
-  const wasOpen = !!editingRow.value
-
-  editingRow.value = rowData
-
-  const row = event.target?.closest ? event.target.closest('tr') : null
-  const rowRect = row ? row.getBoundingClientRect() : { top: 0, bottom: 0, height: 0 }
-  const clickX = event.clientX
-
-  if (popoverAnchor.value) {
-    popoverAnchor.value.style.left = `${clickX}px`
-    popoverAnchor.value.style.top = `${rowRect.top}px`
-    popoverAnchor.value.style.height = `${rowRect.height}px`
+// The checklist endpoint carries no reviewer or status user, so the first time
+// a reviewed row is opened, fetch the full review and merge it into the row.
+async function hydrateReview(rowData) {
+  if (!rowData.result || rowData.username) {
+    return
   }
-
-  const anchorEvent = {
-    currentTarget: popoverAnchor.value,
-    target: popoverAnchor.value,
-    clientX: clickX,
+  try {
+    const review = await fetchReview(collectionId.value, assetId.value, rowData.ruleId)
+    emit('review-loaded', { ...review, ruleId: rowData.ruleId })
   }
-
-  if (isSameRow) {
-    reviewEditPopover.value.toggle(anchorEvent)
-  }
-  else if (wasOpen) {
-    reviewEditPopover.value.reposition(anchorEvent)
-  }
-  else {
-    reviewEditPopover.value.show(anchorEvent)
+  catch {
+    // Attribution is informational; the popover still works from checklist data.
   }
 }
 
+function openRowEditor(event, rowData) {
+  const isSameRow = editingRow.value?.ruleId === rowData.ruleId
+  editingRow.value = rowData
+  if (!isSameRow) {
+    hydrateReview(rowData)
+  }
+  reviewEditPopover.value.openForRow(event, isSameRow)
+}
 
-const scrollLocked = computed(() => !!editingRow.value && !!reviewEditPopover.value?.isDirty)
+const scrollLocked = computed(() => !!editingRow.value && (!!reviewEditPopover.value?.isDirty || isSaving.value))
+
+// True when the open review must not be left yet: a save is in flight, or the
+// form has unsaved edits, which also raises the popover's warning. Submit and
+// Accept close the popover first, so moving on doesn't wait for them.
+function blockIfUnsaved() {
+  if (editingRow.value && isSaving.value) {
+    return true
+  }
+  if (reviewEditPopover.value?.isDirty) {
+    reviewEditPopover.value.triggerUnsavedWarning()
+    return true
+  }
+  return false
+}
+
+defineExpose({ blockIfUnsaved })
 
 function onGridWheel(event) {
   if (scrollLocked.value) {
@@ -299,16 +323,26 @@ function onGridWheel(event) {
   }
 }
 
+// A failed reload replaces the grid with an error, taking the open editor with it.
+function onRefresh() {
+  if (!blockIfUnsaved()) {
+    emit('refresh')
+  }
+}
+
 function onGridScroll() {
-  if (!editingRow.value) {
+  if (!editingRow.value || blockIfUnsaved()) {
     return
   }
   reviewEditPopover.value?.hide()
 }
 
-watch(() => gridData.value, (data) => {
+watch([() => gridData.value, () => isLoading.value], ([data, loading]) => {
   if (!data?.length) {
-    selectRule(null)
+    // An empty grid while a checklist loads (e.g. switching asset) keeps the selection, so ?ruleId survives
+    if (!loading) {
+      selectRule(null)
+    }
     return
   }
 
@@ -331,11 +365,7 @@ watch(() => gridData.value, (data) => {
 
 function guardUnsaved(targetRuleId) {
   const isSameRow = editingRow.value?.ruleId === targetRuleId
-  if (!isSameRow && reviewEditPopover.value?.isDirty) {
-    reviewEditPopover.value.triggerUnsavedWarning()
-    return false
-  }
-  return true
+  return isSameRow || !blockIfUnsaved()
 }
 
 function onSelectionChange(newRow) {
@@ -356,36 +386,41 @@ function onRowClick(event) {
   selectRule(event.data.ruleId)
   openRowEditor(event.originalEvent || event, event.data)
 }
-
 </script>
 
 <template>
   <div
-    class="checklist-grid" :style="{ '--line-clamp': lineClamp, '--item-size': `${itemSize}px` }"
+    class="checklist-grid" :style="gridStyle"
     @scroll.capture="onGridScroll" @wheel.capture="onGridWheel"
   >
     <AssetChecklistGridHeader
-      v-model:search-filter="localSearchFilter"
-      v-model:display-mode="displayMode"
+      v-model:search-filter="searchFilter"
+      v-model:filters="gridFilters"
       v-model:selected-columns="selectedColumns"
+      :active-preset="activePreset"
       :toggleable-columns="TOGGLEABLE_COLUMNS"
+      :filter-columns="filterColumns"
+      :filter-value-options="valueOptions"
       :asset="asset" :revision-info="revisionInfo" :is-loading="isLoading"
       :access-mode="accessMode"
       :can-accept="canAccept"
       :submit-count="submitPlan.eligible.length"
       :accept-count="acceptPlan.eligible.length"
-      @refresh="emit('refresh')"
+      @refresh="onRefresh"
       @bulk-action="onBulkAction"
+      @apply-preset="key => setShown(DISPLAY_PRESETS[key])"
     />
 
     <AssetChecklistGridTable
-      :selected-row="selectedRow" :grid-data="gridData" :is-loading="isLoading"
-      :search-filter="localSearchFilter"
+      :selected-row="selectedRow" :grid-data="filteredRows" :is-loading="isLoading"
+      :total-count="gridData.length"
+      :is-filtered="isFiltered"
+      :highlight-term="highlightTerm"
       :visible-fields="visibleFields"
       :item-size="itemSize"
+      :export-filename="exportFilename"
       @update:selected-row="onSelectionChange" @row-click="onRowClick"
-      @refresh="emit('refresh')"
-      @update:visible-rows="onVisibleRowsChange"
+      @refresh="onRefresh"
     />
 
     <ReviewEditPopover
@@ -398,15 +433,10 @@ function onRowClick(event) {
       :access-mode="accessMode"
       :can-accept="canAccept"
       :is-saving="isSaving"
+      :save-error="saveError"
       @save="onPopoverSave"
       @status-action="onPopoverStatusAction"
       @close="editingRow = null"
-    />
-
-    <div
-      ref="popoverAnchor"
-      class="popover-anchor"
-      style="position: fixed; width: 0px; pointer-events: none; visibility: hidden; z-index: -1;"
     />
 
     <BulkStatusConfirmModal

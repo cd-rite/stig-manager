@@ -4,9 +4,11 @@ import Dialog from 'primevue/dialog'
 import Menu from 'primevue/menu'
 import { computed, ref, watch } from 'vue'
 import targetSvg from '../../../../assets/target.svg'
+import GridFilterButton from '../../../../components/common/GridFilterButton.vue'
 import { fetchGrantAcl, replaceGrantAcl } from '../../../../shared/api/grantsApi.js'
 import { useAsyncState } from '../../../../shared/composables/useAsyncState.js'
-import { aclRuleToPayload, getAclRuleKey, getAllowedAclAccessOptions, getDefaultAccessForRole, isDuplicateAclRule, normalizeAclRule } from '../../lib/aclRules.js'
+import { useGridSearch } from '../../../../shared/composables/useGridSearch.js'
+import { accessLabel, aclRuleToPayload, getAclRuleKey, getAllowedAclAccessOptions, getDefaultAccessForRole, isDuplicateAclRule, normalizeAclRule, resourceSortKey, resourceTypes } from '../../lib/aclRules.js'
 import { getGrantDisplay } from '../../lib/grantsUsers.js'
 import AclRuleBuilder from './AclRuleBuilder.vue'
 import AclRulesTable from './AclRulesTable.vue'
@@ -30,9 +32,10 @@ const visible = defineModel('visible', { type: Boolean, default: false })
 const defaultAccess = ref(null)
 const rules = ref([])
 
-const { isLoading, execute: executeLoad } = useAsyncState(
+const { isLoading, error: loadError, execute: executeLoad } = useAsyncState(
   () => fetchGrantAcl(props.collectionId, props.grant?.grantId),
-  { immediate: false },
+  // loadError is shown inline.
+  { immediate: false, onError: null },
 )
 
 const { isLoading: isSaving, execute: executeSave } = useAsyncState(
@@ -40,13 +43,17 @@ const { isLoading: isSaving, execute: executeSave } = useAsyncState(
   { immediate: false },
 )
 
+// A save replaces the whole ACL, so nothing may change the rule list until it
+// has actually loaded: a failed load looks just like a grant with no rules.
+const canEditRules = computed(() => !isLoading.value && !loadError.value)
+
 const granteeName = computed(() => getGrantDisplay(props.grant).title)
 // gets the options for that grant based on role id. Only roleId 1 (Restricted) CAN get the "No Access" option.
 const accessOptions = computed(() => getAllowedAclAccessOptions(props.grant?.roleId))
 
 const previewRule = ref(null)
 // can add if there is a preview rule and it is not a duplicate
-const canAdd = computed(() => !!previewRule.value && !isDuplicateAclRule(rules.value, previewRule.value))
+const canAdd = computed(() => canEditRules.value && !!previewRule.value && !isDuplicateAclRule(rules.value, previewRule.value))
 
 const builderRef = ref()
 
@@ -81,8 +88,14 @@ function addRule(access) {
 
 const selectedRules = ref([])
 
+const { filters: gridFilters, filteredRows, isFiltered, filterColumns, valueOptions, clear: clearFilters } = useGridSearch(rules, [
+  { field: 'resource', header: 'Resource', searchText: resourceSortKey },
+  { field: 'resourceType', header: 'Resource type', filterValues: resourceTypes, multiple: true },
+  { field: 'access', header: 'Access', filterValues: r => accessLabel(r.access) },
+], { selection: selectedRules, dataKey: getAclRuleKey })
+
 function removeSelected() {
-  if (!selectedRules.value.length) {
+  if (!canEditRules.value || !selectedRules.value.length) {
     return
   }
   const keys = new Set(selectedRules.value.map(getAclRuleKey))
@@ -103,6 +116,7 @@ watch([visible, () => props.grant?.grantId], async ([isOpen, grantId]) => {
     // role so the header shows a real value instead of "null" during the load.
     selectedRules.value = []
     rules.value = []
+    clearFilters()
     defaultAccess.value = getDefaultAccessForRole(props.grant?.roleId)
     const response = await executeLoad()
     if (response) {
@@ -114,6 +128,9 @@ watch([visible, () => props.grant?.grantId], async ([isOpen, grantId]) => {
 
 // sends the changes to the backend
 async function onSave() {
+  if (!canEditRules.value) {
+    return
+  }
   const payload = rules.value.map(aclRuleToPayload)
   const response = await executeSave(payload)
   if (response) {
@@ -139,10 +156,15 @@ async function onSave() {
         <img :src="targetSvg" alt="Target icon">
         <div class="title-text">
           <span class="title-main">Access Control List for {{ granteeName }}</span>
-          <span class="title-sub">Default access = {{ defaultAccess }}</span>
+          <span class="title-sub">Default access = {{ accessLabel(defaultAccess) }}</span>
         </div>
       </div>
     </template>
+
+    <div v-if="loadError" class="load-error">
+      <i class="pi pi-exclamation-triangle" />
+      <span>Could not load the ACL for this grant, so it can't be changed. Cancel and try again.</span>
+    </div>
 
     <div class="acl-body" :class="{ loading: isLoading }">
       <div class="acl-col resource-col">
@@ -180,7 +202,7 @@ async function onSave() {
           label="Remove"
           icon="pi pi-angle-left"
           severity="secondary"
-          :disabled="!selectedRules.length"
+          :disabled="!canEditRules || !selectedRules.length"
           class="control-btn"
           :pt="{ icon: ({ context }) => ({ style: context?.disabled ? {} : { color: 'var(--color-action-red)' } }) }"
           @click="removeSelected"
@@ -189,14 +211,18 @@ async function onSave() {
 
       <!-- Rules table -->
       <div class="acl-col rules-col">
-        <h4 class="col-header">
-          ACL Rules, default access = {{ defaultAccess }}
+        <h4 class="col-header col-header--with-filter">
+          <span>ACL Rules, default access = {{ accessLabel(defaultAccess) }}</span>
+          <GridFilterButton v-model="gridFilters" :columns="filterColumns" :value-options="valueOptions" />
         </h4>
         <AclRulesTable
           v-model:selection="selectedRules"
-          :rules="rules"
+          :rules="filteredRows"
+          :total-count="rules.length"
+          :filtered="isFiltered"
           :access-options="accessOptions"
           :loading="isLoading"
+          :load-failed="!!loadError"
           @access-change="updateRuleAccess"
         />
       </div>
@@ -204,12 +230,24 @@ async function onSave() {
 
     <template #footer>
       <Button label="Cancel" icon="pi pi-times" text :disabled="isSaving" @click="visible = false" />
-      <Button label="Save" icon="pi pi-check" :loading="isSaving" :disabled="isLoading || isSaving" @click="onSave" />
+      <Button label="Save" icon="pi pi-check" :loading="isSaving" :disabled="!canEditRules || isSaving" @click="onSave" />
     </template>
   </Dialog>
 </template>
 
 <style scoped>
+.load-error {
+  display: flex;
+  flex-shrink: 0;
+  align-items: center;
+  gap: 0.5rem;
+  margin-bottom: 0.75rem;
+  padding: 0.6rem 1rem;
+  color: var(--color-text-dim);
+  border: 1px dashed var(--color-border-default);
+  border-radius: 6px;
+}
+
 .modal-title {
   display: flex;
   align-items: center;
@@ -229,11 +267,11 @@ async function onSave() {
 
 .title-main {
   font-weight: 700;
-  font-size: 1.6rem;
+  font-size: var(--text-2xl);
 }
 
 .title-sub {
-  font-size: 1.1rem;
+  font-size: var(--text-lg);
   color: var(--color-text-dim);
 }
 
@@ -270,7 +308,7 @@ async function onSave() {
 .control-btn {
   min-width: 7rem;
   padding: 0.6rem 1rem;
-  font-size: 1.1rem;
+  font-size: var(--text-lg);
 }
 
 .rules-col {
@@ -280,10 +318,20 @@ async function onSave() {
 .col-header {
   margin: 0;
   padding: 0.75rem 1rem;
-  font-size: 1.2rem;
+  font-size: var(--text-xl);
   font-weight: 600;
   color: var(--color-text-bright);
   background: var(--p-datatable-row-background);
   border-bottom: 1px solid var(--color-border-default);
+}
+
+.col-header--with-filter {
+  --checklist-control-height: 2rem;
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 0.75rem;
+  padding-top: 0.5rem;
+  padding-bottom: 0.5rem;
 }
 </style>

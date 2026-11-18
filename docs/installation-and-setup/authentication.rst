@@ -4,9 +4,9 @@
 Authentication and Identity
 ########################################
 
-The API requires an OAuth2 JSON Web Token (JWT) that conforms to the OpenID Connect specification to determine client and user access. The STIG Manager OSS Project suggests the use of the **Authorization Code Flow with Proof Key for Code Exchange** (PKCE)​ flavor of OAuth 2.0​ for use with the project web application.  To support users that wish to develop their own utilities, we also suggest enabling the Device Authorization Grant Flow.
+The API requires an OAuth2 JSON Web Token (JWT) that conforms to the OpenID Connect specification to determine client and user access. The project web application requires the **Authorization Code Flow with Proof Key for Code Exchange** (PKCE)​ flavor of OAuth 2.0​.  To support users that wish to develop their own utilities, we also suggest enabling the Device Authorization Grant Flow.
 
-STIG Manager OSS has been tested to work with Keycloak, Okta, and AzureAD as OIDC providers.  It is expected to work with other OIDC providers if they can be configured to provide a token that meets the requirements specified below. Please create an Issue with details on our GitHub project if you experience issues with other providers.
+STIG Manager OSS has been tested to work with Keycloak, Okta, F5, and Azure Entra ID as OIDC providers.  It is expected to work with other OIDC providers if they can be configured to provide a token that meets the requirements specified below. Please create an Issue with details on our GitHub project if you experience issues with other providers.
 
 .. note::
   If you are using the demonstration Keycloak container from the Project's Docker Hub page, you may not need to change any settings or variables described in this section. 
@@ -23,8 +23,8 @@ The JWT produced by the Identity Provider should provide the claims specified be
     * User Full Name - ``STIGMAN_JWT_NAME_CLAIM`` - (optional) **default:** ``name``
     * User Email - ``STIGMAN_JWT_EMAIL_CLAIM`` - (optional) **default:** ``email``
     * User Privileges - ``STIGMAN_JWT_PRIVILEGES_CLAIM`` - **default:** ``realm_access.roles``
-    * Scope - ``STIGMAN_JWT_SCOPE_CLAIM`` **default:** ``scope``. Some OIDC Providers (Okta, Azure Entra ID) use the claim ``scp`` to enumerate scopes.
-    * Assertion ID - ``STIGMAN_JWT_ASSERTION_CLAIM`` **default** ``jti``. Some OIDC Providers (ADFS, Azure Entra ID?) use the claim ``uti`` instead of ``jti`` to protect against replay attacks.
+    * Scope - ``STIGMAN_JWT_SCOPE_CLAIM`` **default:** ``scope``. Some OIDC Providers (Okta, Azure Entra ID) use the claim ``scp`` to enumerate scopes. May name more than one claim, as a comma-separated list such as ``scp,roles``, in which case the scopes found in each named claim are combined. See :ref:`service-account-setup`.
+    * Assertion ID - ``STIGMAN_JWT_ASSERTION_CLAIM`` **default:** ``jti``. Some OIDC Providers (ADFS, Azure Entra ID) use the claim ``uti`` instead of ``jti`` to protect against replay attacks.
     * Service Name - ``STIGMAN_JWT_SERVICENAME_CLAIM`` - **default:** ``clientId``. Used for service account clients.
     * Audience - ``STIGMAN_JWT_AUD_VALUE`` - (optional) **no default**. If specified, the ``aud`` claim must include this value.
 
@@ -34,12 +34,12 @@ The JWT produced by the Identity Provider should provide the claims specified be
    The token values found at each claim location must use the following formats:
 
    * **Username**, **Name**, **Email**, **Assertion ID**, **Service Name**: String
-   * **Scope**: A space-separated string per OAuth 2.0 RFC 6749 (e.g., ``"openid stig-manager:collection stig-manager:stig:read"``)
+   * **Scope**: A space-separated string per OAuth 2.0 RFC 6749 (e.g., ``"openid stig-manager:collection stig-manager:stig:read"``), or an array of strings with one scope per element (e.g., ``["stig-manager:collection", "stig-manager:stig:read"]``). Array elements are not split on spaces. When ``STIGMAN_JWT_SCOPE_CLAIM`` names more than one claim, each claim is read independently and may use either format.
    * **Privileges**: An array of strings (e.g., ``["admin", "create_collection"]``) or ``null``. 
    * **Audience**: String or array of strings. If ``STIGMAN_JWT_AUD_VALUE`` is set, it must be present in the ``aud`` claim value.
 
 .. note::
-  STIG Manager will use the value specified in the ``STIGMAN_JWT_USERNAME_CLAIM`` environment variable as the Claim that should hold a users unique username. This value defaults to the Keycloak default, which is ``preferred_username``
+  STIG Manager will use the value specified in the ``STIGMAN_JWT_USERNAME_CLAIM`` environment variable as the Claim that should hold a User's unique username. This value defaults to the Keycloak default, which is ``preferred_username``
 
 
 .. code-block:: JSON
@@ -104,15 +104,38 @@ Alternatively, you could situate your OIDC Provider and the Client server behind
 
 
 
+.. _service-account-setup:
+
 Service Account Client Setup
 ~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~
 
 If you are using a service account to connect to the STIGMan API, the ``STIGMAN_JWT_SERVICENAME_CLAIM`` Environment Variable must specify the claim that will hold the client ID. The default is ``clientId``. There may be other OIDC Provider configuration required. 
 
+Some OIDC Providers convey a service account's permissions in a different claim than they use for interactive users. Azure Entra ID is one: a token issued for a signed-in user carries delegated permissions in the ``scp`` claim, as a space-separated string, while a token issued through the client credentials flow carries the application's own permissions in the ``roles`` claim, as an array of strings, and has no ``scp`` claim. Either claim may be absent entirely — an application with no app roles assigned receives no ``roles`` claim.
+
+To accept both kinds of token, name both claims::
+
+    STIGMAN_JWT_SCOPE_CLAIM=scp,roles
+
+STIG Manager combines the scopes found in each claim, so one deployment can serve interactive users and service accounts at the same time. Naming several claims is not specific to Entra ID and may be used with any provider that splits scopes across claims.
+
+To grant an Entra ID service account access:
+
+1. In the API's app registration, define app roles whose **value** is a STIG Manager scope, such as ``stig-manager:collection``. Allowed member types must include **Application**. App role values may contain colons and must not contain spaces, so STIG Manager's scope strings are valid role values. Entra emits them bare, without the ``api://`` prefix.
+2. Assign those app roles to the calling application and grant admin consent.
+3. Have the client request the scope ``api://<application-id>/.default``. The client credentials flow does not accept individual scopes.
+4. Set ``STIGMAN_JWT_AUD_VALUE`` to the API's client ID, since v2 tokens use it as the audience.
+
+.. note::
+   On Entra ID the ``roles`` claim also carries a *user's* assigned app roles. Naming ``roles`` therefore combines any app roles assigned to a user into that user's scope set. Values that are not STIG Manager scopes cannot match a required scope and are ignored. Privileges remain a separate setting, read from ``STIGMAN_JWT_PRIVILEGES_CLAIM``.
+
+.. note::
+   An Entra ID administrator may alternatively emit a fixed scope string into a custom claim using a claims mapping policy, and point ``STIGMAN_JWT_SCOPE_CLAIM`` at it. This requires no change to STIG Manager, but the value is a constant attached to the API, so every caller receives the same scopes and per-user consent no longer governs the scope set. It also requires either ``acceptMappedClaims`` in the application manifest, which needs a verified-domain Application ID URI and is single-tenant only, or a custom signing key. Assigning app roles as described above is preferred.
+
 
 .. _oidc-scopes:
 
-Scopes, and Privileges
+Scopes and Privileges
 ---------------------------------
 
 The STIG Manager API restricts endpoint access using the "scope" claims in the JWT. See the `API specification <https://github.com/NUWCDIVNPT/stig-manager/blob/main/api/source/specification/stig-manager.yaml>`_ for details. 
@@ -134,7 +157,7 @@ Authentication Example - RedHat Keycloak 19
 .. note::
   The Keycloak project updates frequently, and may introduce changes that will make this guide incompatible with later versions. The information provided below is just one way to configure Keycloak 19 to provide a JWT that will work with STIG Manager. Please make sure you configure Keycloak in accordance with your organization's Security Policy.
 
-The web client is an OpenID Connect (OIDC) OAuth2 Relying Party and the API is an OAuth2 Resource Server. User authentication is provided by an external Identity Provider (IdP). All API access is controlled by OAUth2 JSON Web Tokens (JWTs) issued by the IdP. User privileges are extracted from token claims and endpoint access is controlled by token scope. 
+The web client is an OpenID Connect (OIDC) OAuth2 Relying Party and the API is an OAuth2 Resource Server. User authentication is provided by an external Identity Provider (IdP). All API access is controlled by OAuth2 JSON Web Tokens (JWTs) issued by the IdP. User privileges are extracted from token claims and endpoint access is controlled by token scope. 
 Keycloak is readily available, actively maintained by a major OSS vendor, supports Identity Brokering and User Federation, and is used by major DoD projects such as Air Force Iron Bank.
 Keycloak supports many External Identity Providers, but has only been tested using its own authentication. 
 `More information about RedHat Keycloak. <https://www.keycloak.org/documentation>`_
@@ -197,7 +220,12 @@ Keycloak settings for the "stigman" realm:
   * Settings:
 
     * Enable Authorization Code Flow with PKCE (Called "Standard Flow" in Keycloak)
-    * Valid Redirect URIs - The URI at which your users will access STIG Manager
+    * Valid Redirect URIs - The URI at which your users will access STIG Manager, and the re-authentication page beside it. For a deployment at ``https://stigman.example.com/``, register these exact URIs:
+
+      * ``https://stigman.example.com/`` and ``https://stigman.example.com/reauth.html`` for the web app
+      * ``https://stigman.example.com/client-v2/`` and ``https://stigman.example.com/client-v2/reauth.html`` for the next-generation web app
+
+      Behind a reverse proxy that serves STIG Manager under a path, include that path, for example ``https://example.com/stigman/client-v2/``. The next-generation web app always returns to ``client-v2/`` after sign-in, then reopens the page the user asked for, so no wildcard is needed.
     * Web Origins - Configure according to Organizational requirements. Often the same as the Valid Redirect URIs
 
   * Client Scopes:
@@ -210,7 +238,7 @@ Other suggested Keycloak settings for the stig-manager client:
   * Revoke refresh token: yes
   * Refresh Token Max Reuse: 0
   * Client or SSO Session Idle: 10 minutes
-  * The "preferred_username" claim in the token should hold the username you intend to be used in STIG Manager (this is the default setting). If changed, use ``STIGMAN_JWT_USER_CLAIM`` to specify.
+  * The "preferred_username" claim in the token should hold the username you intend to be used in STIG Manager (this is the default setting). If changed, use ``STIGMAN_JWT_USERNAME_CLAIM`` to specify.
   * Set "OAuth 2.0 Device Authorization Grant Enabled" to "On."
 
 For other settings, the default Keycloak settings should work.
@@ -222,7 +250,7 @@ Most commonly, STIG Manager will require the below Environment Variable to be sp
 
  * ``STIGMAN_OIDC_PROVIDER`` - Sample value:  ``http://localhost:8080/auth/realms/stigman`` - The base URL of the OIDC provider issuing signed JWTs for the API.  The string ``/.well-known/openid-configuration`` will be appended when fetching metadata.
  * ``STIGMAN_CLIENT_OIDC_PROVIDER``  - Default value: Value of ``STIGMAN_OIDC_PROVIDER`` - Client override of the base URL of the OIDC provider issuing signed JWTs for the API.  The string ``/.well-known/openid-configuration`` will be appended by the client when fetching metadata.
- * ``STIGMAN_CLIENT_KEYCLOAK_CLIENTID`` - Suggested value: ``stig-manager``
+ * ``STIGMAN_CLIENT_ID`` - Suggested value: ``stig-manager``
  * ``STIGMAN_JWT_PRIVILEGES_CLAIM`` - Sample value: ``realm_access.roles``
  * ``STIGMAN_CLIENT_EXTRA_SCOPES`` - Sample value: ``offline_access`` 
 

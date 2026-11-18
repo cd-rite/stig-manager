@@ -12,8 +12,8 @@ const summaryText = computed(() => {
   if (!props.summary) {
     return ''
   }
-  return `Data ≈ ${formatBytesBinary(props.summary.dataLength)} ｜ Indexes ≈ ${formatBytesBinary(props.summary.indexLength)} `
-    + `｜ Version ${props.summary.version} ｜ Up ${formatUptime(props.summary.uptime)}`
+  return `Data ≈ ${formatBytesBinary(props.summary.dataLength)} | Indexes ≈ ${formatBytesBinary(props.summary.indexLength)} `
+    + `| Version ${props.summary.version} | Up ${formatUptime(props.summary.uptime)}`
 })
 
 const COLUMNS = [
@@ -31,17 +31,18 @@ const COLUMNS = [
 
 <template>
   <ReportTableBase
+    searchable
     title="Tables"
     :rows="rows"
     :columns="COLUMNS"
-    :key-column="{ field: 'tableName', header: 'Table', searchPlaceholder: 'Search table...', width: '14rem' }"
+    :key-column="{ field: 'tableName', header: 'Table', width: '14rem' }"
     export-filename="appinfo-mysql-tables"
     noun="table"
     table-min-width="80rem"
     column-toggle
   >
     <template v-if="summaryText" #title-extra>
-      <span class="title-sep">｜</span>
+      <span class="title-sep">|</span>
       <span class="title-summary">{{ summaryText }}</span>
     </template>
   </ReportTableBase>

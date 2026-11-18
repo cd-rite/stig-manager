@@ -1,9 +1,11 @@
 <script setup>
 import Column from 'primevue/column'
+import { exportPct } from '../../shared/lib/exportCells.js'
 
 defineProps({
   field: String,
   header: String,
+  pt: Object,
 })
 
 function renderPct(v) {
@@ -22,7 +24,7 @@ function renderPct(v) {
 </script>
 
 <template>
-  <Column :field="field" :header="header">
+  <Column :field="field" :header="header" :pt="pt" :export-value="exportPct">
     <template #body="slotProps">
       <span v-html="renderPct(slotProps.data[slotProps.field])" />
     </template>

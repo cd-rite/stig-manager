@@ -12,7 +12,7 @@ import CollectionGrantPickList from '../../../../components/common/grants/Collec
 import { isDuplicateEntryError } from '../../../../shared/api/apiErrors.js'
 import { useAsyncState } from '../../../../shared/composables/useAsyncState.js'
 import { useGlobalError } from '../../../../shared/composables/useGlobalError.js'
-import { primaryBtnPt, secondaryBtnPt } from '../../../../shared/lib/dialogPt.js'
+import { frameDialogPt, primaryBtnPt, secondaryBtnPt } from '../../../../shared/lib/dialogPt.js'
 import { inputTextPt, tabListPt, tabPanelPt, tabPanelsPt, tabPt, tabsPt } from '../../../../shared/lib/formPt.js'
 import { createUserGroup, fetchAvailableUsers, fetchCollectionsForGrantPicker } from '../api/userGroupsAdminApi.js'
 import { sortByName, sortByUserLabel } from '../lib/userGroupDisplay.js'
@@ -133,14 +133,6 @@ async function onSave() {
     saving.value = false
   }
 }
-
-const dialogPt = {
-  root: { style: 'background: var(--color-background-dark); border: 1px solid var(--color-border-default); border-radius: 8px; color: var(--color-text-primary); display: flex; flex-direction: column; overflow: hidden;' },
-  header: { style: 'background: var(--color-background-dark); padding: 0; border-bottom: 1px solid var(--color-border-default); flex-shrink: 0;' },
-  content: { style: 'background: var(--color-background-dark); padding: 0; flex: 1; min-height: 0; overflow: hidden; display: flex; flex-direction: column;' },
-  footer: { style: 'flex-shrink: 0; padding: 0; border: none;' },
-  closeButton: { style: 'color: var(--color-text-dim);' },
-}
 </script>
 
 <template>
@@ -149,7 +141,7 @@ const dialogPt = {
     modal
     :draggable="false"
     :style="{ width: '900px', maxWidth: '95vw', height: '700px', maxHeight: '95vh' }"
-    :pt="dialogPt"
+    :pt="frameDialogPt"
   >
     <template #header>
       <div class="modal-header">
@@ -278,7 +270,7 @@ const dialogPt = {
 }
 
 .modal-header-title {
-  font-size: 1.05rem;
+  font-size: var(--text-xl);
   font-weight: 700;
   color: var(--color-text-bright);
 }
@@ -306,7 +298,7 @@ const dialogPt = {
 }
 
 .flabel {
-  font-size: 0.95rem;
+  font-size: var(--text-md);
   font-weight: 600;
   color: var(--color-text-primary);
 }
@@ -316,7 +308,7 @@ const dialogPt = {
 }
 
 .field-error {
-  font-size: 0.85rem;
+  font-size: var(--text-md);
   line-height: 1.2;
   min-height: 1.2em;
   color: var(--color-text-error);
@@ -339,7 +331,7 @@ const dialogPt = {
   justify-content: center;
   gap: 0.5rem;
   flex: 1;
-  font-size: 1.1rem;
+  font-size: var(--text-lg);
   color: var(--color-text-dim);
 }
 
@@ -349,13 +341,13 @@ const dialogPt = {
   justify-content: center;
   gap: 0.7rem;
   flex: 1;
-  font-size: 1.05rem;
+  font-size: var(--text-md);
   color: var(--color-text-primary);
 }
 
 .tab-error .pi-exclamation-triangle {
   color: var(--color-text-error);
-  font-size: 1.3rem;
+  font-size: var(--text-xl);
 }
 
 .modal-footer {

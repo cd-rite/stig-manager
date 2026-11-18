@@ -35,7 +35,7 @@ const { appManagementItems } = useAppManagementItems()
 }
 
 .admin-nav {
-  flex: 0 0 220px;
+  flex: 0 0 16rem;
   display: flex;
   flex-direction: column;
   gap: 0.25rem;
@@ -52,7 +52,7 @@ const { appManagementItems } = useAppManagementItems()
   border-radius: 6px;
   text-decoration: none;
   color: var(--color-text-primary);
-  font-size: 1rem;
+  font-size: var(--text-md);
   transition: background-color 0.15s ease;
 }
 
@@ -100,6 +100,10 @@ const { appManagementItems } = useAppManagementItems()
 
 .icon-database {
   background-image: url('/src/assets/database.svg');
+}
+
+.icon-log-stream {
+  background-image: url('/src/assets/log-stream.svg');
 }
 
 .admin-content {

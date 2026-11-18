@@ -1,24 +1,26 @@
 <script setup>
 import Button from 'primevue/button'
 import Dialog from 'primevue/dialog'
-import Popover from 'primevue/popover'
 import Select from 'primevue/select'
 import { computed, ref, watch } from 'vue'
 
 import shieldIcon from '../../../../assets/shield-green-check.svg'
+import LabelsRow from '../../../../components/columns/LabelsRow.vue'
 import HelpIcon from '../../../../components/common/HelpIcon.vue'
 import PickList from '../../../../components/common/PickList.vue'
 import { fetchCollectionLabels } from '../../../../shared/api/collectionsApi.js'
 import { useAsyncState } from '../../../../shared/composables/useAsyncState.js'
-import { getContrastColor, normalizeColor } from '../../../../shared/lib/colorUtils.js'
-import { TOOLTIPS } from '../../../../shared/lib/tooltips.js'
-import { primaryBtnPt, secondaryBtnPt } from '../../../../shared/lib/dialogPt.js'
+import { frameDialogPt, primaryBtnPt, secondaryBtnPt } from '../../../../shared/lib/dialogPt.js'
+import { dashZero } from '../../../../shared/lib/numberFormat.js'
+import { pickListVirtualScrollerOptions } from '../../../../shared/lib/pickListPt.js'
+import { listTooltip, TOOLTIPS } from '../../../../shared/lib/tooltips.js'
 import {
   fetchAssetsByCollectionStig,
   fetchCollectionAssetsWithStigs,
   fetchInstalledStigsWithRevisions,
   writeStigProps,
 } from '../../api/stigManageApi.js'
+import { assetTextFilter, buildAssetRow, buildLabelMap } from '../../lib/assetRows.js'
 
 const props = defineProps({
   visible: { type: Boolean, required: true },
@@ -55,8 +57,7 @@ const stigAssets = ref([])
 const labelMap = ref(new Map())
 
 const LATEST_REVISION = 'latest'
-const MAX_VISIBLE_LABELS = 2
-const VIRTUAL_SCROLLER_OPTIONS = { itemSize: 40 }
+const VIRTUAL_SCROLLER_OPTIONS = pickListVirtualScrollerOptions()
 
 const selectedBenchmarkId = ref(null)
 const selectedRevisionStr = ref(LATEST_REVISION)
@@ -90,7 +91,7 @@ const { isLoading: loadingStigs, execute: loadStigs } = useAsyncState(
   { immediate: false },
 )
 
-const { isLoading: loadingAssets, execute: loadAssets } = useAsyncState(
+const { isLoading: loadingAssets, error: assetsError, execute: loadAssets } = useAsyncState(
   () => fetchCollectionAssetsWithStigs(props.collectionId),
   { immediate: false },
 )
@@ -124,10 +125,13 @@ const isLoading = computed(
   () => loadingStigs.value || loadingAssets.value || loadingStigAssets.value,
 )
 
+// Save replaces the whole assignment, so both lists the picker is built from
+// must have loaded.
 const canSave = computed(
   () => !isLoading.value
     && !saving.value
     && !!selectedBenchmarkId.value
+    && !assetsError.value
     && !stigAssetsError.value,
 )
 
@@ -159,8 +163,13 @@ async function loadAssetsForBenchmark(benchmarkId) {
     stigAssets.value = []
     return
   }
+  stigAssets.value = []
+  // null when superseded by a newer load, which owns stigAssets, or on error
+  // (already surfaced, and canSave stays false)
   const result = await fetchStigAssetsAsync(benchmarkId)
-  stigAssets.value = result ?? []
+  if (result) {
+    stigAssets.value = result
+  }
 }
 
 function resetSelections() {
@@ -178,14 +187,15 @@ function resetSelections() {
 
 async function loadLabels() {
   const result = await fetchLabelsAsync()
-  const map = new Map()
-  for (const label of (result ?? [])) {
-    map.set(label.labelId, label)
+  if (result) {
+    labelMap.value = buildLabelMap(result)
   }
-  labelMap.value = map
 }
 
+let openGeneration = 0
+
 async function onOpen() {
+  const generation = ++openGeneration
   resetSelections()
   stigs.value = []
   assets.value = []
@@ -195,15 +205,18 @@ async function onOpen() {
 
   const benchId = selectedBenchmarkId.value
   const tasks = [
-    loadStigs().then(r => (stigs.value = r ?? [])),
-    loadAssets().then(r => (assets.value = r ?? [])),
+    loadStigs().then(r => r && (stigs.value = r)),
+    loadAssets().then(r => r && (assets.value = r)),
     loadLabels(),
   ]
   if (benchId) {
     tasks.push(loadAssetsForBenchmark(benchId))
   }
   await Promise.all(tasks)
-  rebuildPicker()
+  // A newer open owns the picker, and the user may already be editing it.
+  if (generation === openGeneration) {
+    rebuildPicker()
+  }
 }
 
 async function onBenchmarkChange(value) {
@@ -212,30 +225,12 @@ async function onBenchmarkChange(value) {
   rebuildPicker()
 }
 
+// immediate: a parent may mount the modal already visible.
 watch(() => props.visible, (open) => {
   if (open) {
     onOpen()
   }
-})
-
-function buildAssetRow(asset) {
-  const labelIds = asset.labelIds ?? []
-  const labels = []
-  for (const id of labelIds) {
-    const label = labelMap.value.get(id)
-    if (label) {
-      labels.push(label)
-    }
-  }
-  return {
-    assetId: asset.assetId,
-    name: asset.name,
-    labelIds,
-    visibleLabels: labels.slice(0, MAX_VISIBLE_LABELS),
-    overflowLabels: labels.slice(MAX_VISIBLE_LABELS),
-    benchmarkIds: (asset.stigs ?? []).map(s => s.benchmarkId),
-  }
-}
+}, { immediate: true })
 
 function rebuildPicker() {
   const benchId = selectedBenchmarkId.value
@@ -249,7 +244,7 @@ function rebuildPicker() {
   const available = []
   const assigned = []
   for (const asset of (assets.value ?? [])) {
-    const row = buildAssetRow(asset)
+    const row = buildAssetRow(asset, labelMap.value)
     if (assignedIds.has(String(row.assetId))) {
       assigned.push(row)
     }
@@ -286,47 +281,6 @@ function onPickerUpdate(newValue) {
 const assignedCount = computed(() => pickerValue.value[1].length)
 const availableCount = computed(() => pickerValue.value[0].length)
 
-function labelChipStyle(label) {
-  return {
-    backgroundColor: normalizeColor(label.color, '#cccccc'),
-    color: getContrastColor(label.color, '#000000', 'var(--color-text-primary)'),
-  }
-}
-
-const overflowPopoverRef = ref(null)
-const overflowPopoverLabels = ref([])
-
-function showOverflowPopover(event, labels) {
-  overflowPopoverLabels.value = labels
-  overflowPopoverRef.value?.show(event)
-}
-
-function hideOverflowPopover() {
-  overflowPopoverRef.value?.hide()
-}
-
-function assetTextFilter(item, text) {
-  const lower = text.toLowerCase()
-  if (item.name && item.name.toLowerCase().includes(lower)) {
-    return true
-  }
-  for (const id of (item.labelIds ?? [])) {
-    const label = labelMap.value.get(id)
-    if (label?.name?.toLowerCase().includes(lower)) {
-      return true
-    }
-  }
-  return false
-}
-
-const dialogPt = {
-  root: { style: 'background: var(--color-background-dark); border: 1px solid var(--color-border-default); border-radius: 8px; color: var(--color-text-primary); display: flex; flex-direction: column; overflow: hidden;' },
-  header: { style: 'background: var(--color-background-dark); padding: 0; border-bottom: 1px solid var(--color-border-default); flex-shrink: 0;' },
-  content: { style: 'background: var(--color-background-dark); padding: 0; flex: 1; min-height: 0; overflow: hidden; display: flex; flex-direction: column;' },
-  footer: { style: 'flex-shrink: 0; padding: 0; border: none;' },
-  closeButton: { style: 'color: var(--color-text-dim);' },
-}
-
 const selectPt = {
   root: { style: 'background: var(--color-background-light); border-color: var(--color-border-default); color: var(--color-text-primary);' },
 }
@@ -338,12 +292,12 @@ const selectPt = {
     modal
     :draggable="false"
     :style="{ width: 'min(900px, 96vw)', height: '78vh', maxHeight: '780px', minHeight: '520px' }"
-    :pt="dialogPt"
+    :pt="frameDialogPt"
   >
     <template #header>
       <div class="modal-header">
         <div class="modal-header-icon">
-          <i :class="isModify ? 'pi pi-sliders-h' : 'pi pi-plus-circle'" />
+          <i :class="isModify ? 'pi pi-pencil' : 'pi pi-plus-circle'" />
         </div>
         <div>
           <div class="modal-header-title">
@@ -357,35 +311,37 @@ const selectPt = {
     </template>
 
     <div class="modal-body">
-      <div class="selection-row">
-        <span class="selection-label">Benchmark ID</span>
-        <Select
-          v-model="selectedBenchmarkId"
-          :options="benchmarkOptions"
-          option-label="label"
-          option-value="value"
-          :placeholder="loadingStigs ? 'Loading STIGs...' : 'Assign a STIG...'"
-          :disabled="isModify || loadingStigs"
-          :filter="!isModify"
-          filter-placeholder="Search benchmarks"
-          class="selection-select"
-          :class="{ 'selection-select--locked': isModify }"
-          :pt="selectPt"
-          @update:model-value="onBenchmarkChange"
-        />
-      </div>
+      <div class="selection-rows">
+        <div class="selection-row">
+          <span class="selection-label">Benchmark ID</span>
+          <Select
+            v-model="selectedBenchmarkId"
+            :options="benchmarkOptions"
+            option-label="label"
+            option-value="value"
+            :placeholder="loadingStigs ? 'Loading STIGs...' : 'Assign a STIG...'"
+            :disabled="isModify || loadingStigs || loadingStigAssets"
+            :filter="!isModify"
+            filter-placeholder="Search benchmarks"
+            class="selection-select"
+            :class="{ 'selection-select--locked': isModify }"
+            :pt="selectPt"
+            @update:model-value="onBenchmarkChange"
+          />
+        </div>
 
-      <div class="selection-row">
-        <span class="selection-label">Default Revision <HelpIcon :content="TOOLTIPS.defaultRevision" /></span>
-        <Select
-          v-model="selectedRevisionStr"
-          :options="revisionOptions"
-          option-label="label"
-          option-value="value"
-          :disabled="!selectedBenchmarkId || loadingStigs"
-          class="selection-select"
-          :pt="selectPt"
-        />
+        <div class="selection-row">
+          <span class="selection-label">Default Revision <HelpIcon :content="TOOLTIPS.defaultRevision" /></span>
+          <Select
+            v-model="selectedRevisionStr"
+            :options="revisionOptions"
+            option-label="label"
+            option-value="value"
+            :disabled="!selectedBenchmarkId || loadingStigs"
+            class="selection-select"
+            :pt="selectPt"
+          />
+        </div>
       </div>
 
       <div class="picker-pane" :class="{ 'picker-pane--blurred': !selectedBenchmarkId }">
@@ -395,8 +351,8 @@ const selectPt = {
           :show-source-filter="true"
           :show-target-filter="true"
           filter-by="name"
-          source-filter-placeholder="Search available assets and labels..."
-          target-filter-placeholder="Search assigned assets and labels..."
+          source-filter-placeholder="Search available assets, labels, and STIGs..."
+          target-filter-placeholder="Search assigned assets, labels, and STIGs..."
           :virtual-scroller-options="VIRTUAL_SCROLLER_OPTIONS"
           :text-filter-fn="assetTextFilter"
           @update:model-value="onPickerUpdate"
@@ -416,45 +372,15 @@ const selectPt = {
           <template #item="{ item }">
             <div class="asset-row">
               <span class="asset-name">{{ item.name }}</span>
-              <div class="asset-labels">
-                <span
-                  v-for="label in item.visibleLabels"
-                  :key="label.labelId"
-                  class="label-chip"
-                  :style="labelChipStyle(label)"
-                >
-                  {{ label.name }}
-                </span>
-                <span
-                  v-if="item.overflowLabels.length > 0"
-                  class="label-chip label-chip--overflow"
-                  @mouseenter="showOverflowPopover($event, item.overflowLabels)"
-                  @mouseleave="hideOverflowPopover"
-                >
-                  +{{ item.overflowLabels.length }}
-                </span>
-              </div>
-              <span class="asset-stig-count" :title="item.benchmarkIds.join(', ')">
+              <LabelsRow class="asset-labels" :labels="item.labels" compact />
+              <span v-tooltip.top="listTooltip(item.benchmarkIds)" class="asset-stig-count">
                 <img :src="shieldIcon" class="asset-stig-icon" alt="">
-                {{ item.benchmarkIds.length }}
+                {{ dashZero(item.benchmarkIds.length) }}
               </span>
             </div>
           </template>
         </PickList>
       </div>
-
-      <Popover ref="overflowPopoverRef">
-        <div class="overflow-labels-popover">
-          <span
-            v-for="label in overflowPopoverLabels"
-            :key="label.labelId"
-            class="label-chip"
-            :style="labelChipStyle(label)"
-          >
-            {{ label.name }}
-          </span>
-        </div>
-      </Popover>
     </div>
 
     <template #footer>
@@ -499,14 +425,14 @@ const selectPt = {
 }
 
 .modal-header-title {
-  font-size: 1.05rem;
+  font-size: var(--text-xl);
   font-weight: 700;
   color: var(--color-text-bright);
   line-height: 1.25;
 }
 
 .modal-header-sub {
-  font-size: 1.025rem;
+  font-size: var(--text-md);
   color: var(--color-text-dim);
   margin-top: 2px;
 }
@@ -520,23 +446,28 @@ const selectPt = {
   gap: 0.75rem;
 }
 
-.selection-row {
-  display: flex;
-  align-items: center;
+/* One grid for both rows so the label column takes the width of its longest
+   label (text plus help icon) and the two selects start at the same x. */
+.selection-rows {
+  display: grid;
+  grid-template-columns: max-content minmax(0, 1fr);
   gap: 0.75rem;
+  align-items: center;
+}
+
+.selection-row {
+  display: contents;
 }
 
 .selection-label {
-  font-size: 0.95rem;
+  display: flex;
+  align-items: center;
+  font-size: var(--text-md);
   font-weight: 600;
   color: var(--color-text-primary);
-  width: 9rem;
-  flex-shrink: 0;
-  white-space: nowrap;
 }
 
 .selection-select {
-  flex: 1;
   min-width: 0;
 }
 
@@ -576,7 +507,7 @@ const selectPt = {
 .header-count {
   font-weight: 500;
   color: var(--color-text-dim);
-  font-size: 0.9em;
+  font-size: var(--text-sm);
 }
 
 .header-row {
@@ -589,7 +520,7 @@ const selectPt = {
 
 .header-spinner {
   color: var(--color-text-dim);
-  font-size: 0.85rem;
+  font-size: var(--text-md);
 }
 
 .asset-row {
@@ -612,42 +543,14 @@ const selectPt = {
 .asset-labels {
   flex: 1;
   min-width: 0;
-  display: flex;
-  align-items: center;
-  gap: 3px;
   overflow: hidden;
-}
-
-.label-chip {
-  display: inline-block;
-  font-size: 0.9rem;
-  font-weight: 600;
-  padding: 1px 5px;
-  border-radius: 6px;
-  white-space: nowrap;
-  max-width: 10rem;
-  overflow: hidden;
-  text-overflow: ellipsis;
-}
-
-.label-chip--overflow {
-  background-color: var(--color-background-darkest);
-  color: var(--color-text-primary);
-  cursor: pointer;
-}
-
-.overflow-labels-popover {
-  display: flex;
-  flex-wrap: wrap;
-  gap: 4px;
-  max-width: 250px;
 }
 
 .asset-stig-count {
   display: inline-flex;
   align-items: center;
   gap: 0.4rem;
-  font-size: 1.05rem;
+  font-size: var(--text-md);
   font-weight: 700;
   color: var(--color-text-primary);
   flex-shrink: 0;

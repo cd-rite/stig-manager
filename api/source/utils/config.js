@@ -22,10 +22,9 @@ const config = {
     },
     client: {
         clientId: process.env.STIGMAN_CLIENT_ID || "stig-manager",
-        pathPrefix: process.env.STIGMAN_CLIENT_PATH_PREFIX
-            ? process.env.STIGMAN_CLIENT_PATH_PREFIX.replace(/\/+$/, "") + "/"
+        historyBase: process.env.STIGMAN_CLIENT_HISTORY_BASE
+            ? process.env.STIGMAN_CLIENT_HISTORY_BASE.replace(/\/+$/, "") + "/"
             : "",
-        historyBase: process.env.STIGMAN_CLIENT_HISTORY_BASE || "",
         consoleMode: process.env.STIGMAN_CLIENT_CONSOLE_MODE || "production",
         displayAppManagers: process.env.STIGMAN_CLIENT_DISPLAY_APPMANAGERS || "true",
         idleTimeoutUser: (() => {
@@ -106,6 +105,7 @@ const config = {
         cacheMaxAge: Math.min(Math.max(process.env.STIGMAN_JWKS_CACHE_MAX_AGE, 1) || 10, 35791),
         claims: {
             scope: process.env.STIGMAN_JWT_SCOPE_CLAIM || "scope",
+            scopeList: parseClaimList(process.env.STIGMAN_JWT_SCOPE_CLAIM || "scope"),
             username: process.env.STIGMAN_JWT_USERNAME_CLAIM || "preferred_username",
             servicename: process.env.STIGMAN_JWT_SERVICENAME_CLAIM,
             name: process.env.STIGMAN_JWT_NAME_CLAIM || process.env.STIGMAN_JWT_USERNAME_CLAIM || "name",
@@ -120,6 +120,14 @@ const config = {
         level: parseInt(process.env.STIGMAN_LOG_LEVEL) || 3,
         mode: process.env.STIGMAN_LOG_MODE || 'combined',
         optStats: process.env.STIGMAN_DEV_LOG_OPT_STATS === "true"
+    },
+    events: {
+        enabled: process.env.STIGMAN_EVENTS_ENABLED !== "false",
+        maxBody: (() => {
+            const val = parseInt(process.env.STIGMAN_EVENTS_MAX_BODY)
+            if (isNaN(val) || val < 0) return 65536
+            return val
+        })()
     },
     experimental: {
         appData: process.env.STIGMAN_EXPERIMENTAL_APPDATA === "true",
@@ -139,5 +147,11 @@ function formatJsChain(path) {
 function formatMySqlJsonPath(path) {
     return path?.split('.').map(p => `"${p}"`).join('.')
 }
-  
+
+// Split a comma-separated list of claim names, trimming whitespace and dropping empty segments
+function parseClaimList(value) {
+    return value.split(',').map(s => s.trim()).filter(s => s.length)
+}
+
 module.exports = config
+module.exports.parseClaimList = parseClaimList

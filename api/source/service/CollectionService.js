@@ -458,7 +458,6 @@ exports.addOrUpdateCollection = async function(writeAction, collectionId, body, 
   
     // Connect to MySQL
     connection = await dbUtils.pool.getConnection()
-    connection.config.namedPlaceholders = true
     async function transaction () {
       await connection.query('START TRANSACTION');
 
@@ -473,7 +472,7 @@ exports.addOrUpdateCollection = async function(writeAction, collectionId, body, 
             (name, description, settings, metadata)
           VALUES
             (:name, :description, :settings, :metadata)`
-        let [rows] = await connection.execute(sqlInsert, collectionFields)
+        let [rows] = await connection.execute({sql: sqlInsert, namedPlaceholders: true}, collectionFields)
         collectionId = rows.insertId
       }
       else if (writeAction === dbUtils.WRITE_ACTION.UPDATE || writeAction === dbUtils.WRITE_ACTION.REPLACE) {
@@ -608,9 +607,10 @@ exports.deleteCollection = async function(collectionId, userId) {
  * collectionId Integer A path parameter that identifies a Collection
  * benchmarkId String A path parameter that identifies a STIG
  * revisionStr String A path parameter that identifies a STIG revision [ V{version_num}R{release_num} | 'latest' ]
+ * labelIds, labelNames, labelMatch Optional label filters; counts include only Assets matching the filter
  * returns CollectionChecklist
  **/
-exports.getChecklistByCollectionStig = async function (collectionId, benchmarkId, revisionStr, userObject ) {
+exports.getChecklistByCollectionStig = async function ({collectionId, benchmarkId, revisionStr, labelIds, labelNames, labelMatch, userObject}) {
   const ctes = []
   const groupBy = ['rgr.rgrId']
   const orderBy = ['rgr.ruleId']
@@ -680,6 +680,13 @@ exports.getChecklistByCollectionStig = async function (collectionId, benchmarkId
     predicates.binds.push(version, release)
   }
 
+  // Label filter
+  if (labelIds || labelNames || labelMatch) {
+    const labelFilter = dbUtils.sqlLabelAssetIds({collectionId, labelIds, labelNames, labelMatch})
+    predicates.statements.push(labelFilter.statement)
+    predicates.binds.push(...labelFilter.binds)
+  }
+
   // Access control
   const grant = userObject.grants[collectionId]
   if (grant.roleId === 1) {
@@ -719,7 +726,7 @@ exports.getCollection = async function(collectionId, projections, elevate, userO
 }
 
 
-exports.getFindingsByCollection = async function( {collectionId, aggregator, benchmarkId, assetId, acceptedOnly, projections = [], grant} ) {
+exports.getFindingsByCollection = async function( {collectionId, aggregator, benchmarkId, assetId, acceptedOnly, labelIds, labelNames, labelMatch, projections = [], grant} ) {
   let columns, groupBy, orderBy
   switch (aggregator) {
     case 'ruleId':
@@ -768,8 +775,14 @@ exports.getFindingsByCollection = async function( {collectionId, aggregator, ben
     'left join rev_group_rule_map rgr on dr.revId = rgr.revId',
     'left join rev_group_rule_cci_map rgrcc using (rgrId)',
     'left join rule_version_check_digest rvcd on rgr.ruleId = rvcd.ruleId',
-    'inner join review rv on (rvcd.version = rv.version and rvcd.checkDigest = rv.checkDigest and a.assetId = rv.assetId and rv.resultId = 4)',
-    'inner join cci on rgrcc.cci = cci.cci'
+    // The redundant assetId IN (...) is a no-op semantically -- a.assetId = rv.assetId already
+    // constrains rv to the Collection. It exists to give the optimizer a sargable predicate on
+    // review it can cost before choosing a driver table. Without it, review is estimated at ~1.5K
+    // rows when it yields millions, so the join is driven from idx_vcd (version, checkDigest) across
+    // every Collection and filtered afterward.
+    'inner join review rv on (rvcd.version = rv.version and rvcd.checkDigest = rv.checkDigest and a.assetId = rv.assetId and rv.resultId = 4 and rv.assetId in (select assetId from enabled_asset where collectionId = ?))',
+    'inner join cci on rgrcc.cci = cci.cci',
+    'inner join cci_reference_map crm on cci.cci = crm.cci'
   ]
   if (grant.roleId === 1) {
     ctes.push(dbUtils.cteAclEffective({grantIds: grant.grantIds}))
@@ -824,14 +837,15 @@ exports.getFindingsByCollection = async function( {collectionId, aggregator, ben
     // columns.push(`cast( concat( '[', group_concat(distinct concat('"',dr.benchmarkId,'"')), ']' ) as json ) as "stigs"`)
   }
   if (projections.includes('ccis')) {
-    columns.push(`cast(concat('[', 
+    columns.push(`cast(concat('[',
     coalesce(
-      group_concat(distinct 
+      group_concat(distinct
       case when cci.cci is not null
       then json_object(
         'cci', cci.cci,
         'definition', cci.definition,
-        'apAcronym', cci.apAcronym)
+        'apAcronym', cci.apAcronym,
+        'control', crm.parentControl)
       else null end order by cci.cci),
       ''),
     ']') as json) as "ccis"`)
@@ -841,7 +855,9 @@ exports.getFindingsByCollection = async function( {collectionId, aggregator, ben
     statements: [
       'c.collectionId = ?'
     ],
-    binds: [collectionId]
+    // binds are positional across the whole rendered query and joins render before predicates,
+    // so the leading bind pairs with the ? in the review join above, not with c.collectionId
+    binds: [collectionId, collectionId]
   }
   if (assetId) {
     predicates.statements.push('a.assetId = ?')
@@ -855,7 +871,12 @@ exports.getFindingsByCollection = async function( {collectionId, aggregator, ben
     predicates.statements.push('dr.benchmarkId = ?')
     predicates.binds.push( benchmarkId )
   }
-  
+  if (labelIds || labelNames || labelMatch) {
+    const labelFilter = dbUtils.sqlLabelAssetIds({collectionId, labelIds, labelNames, labelMatch})
+    predicates.statements.push(labelFilter.statement)
+    predicates.binds.push(...labelFilter.binds)
+  }
+
   const sql = dbUtils.makeQueryString({ctes, columns, joins, predicates, groupBy, orderBy, format: true})
   const [rows] = await dbUtils.pool.query(sql)
   return (rows)
@@ -1092,7 +1113,7 @@ exports.deleteReviewHistoryByCollection = async function (collectionId, retentio
     assetId: assetId
   }  
 
-  let [rows] = await dbUtils.pool.query(sql, binds)
+  let [rows] = await dbUtils.pool.query({sql, namedPlaceholders: true}, binds)
   let result = {
     HistoryEntriesDeleted: rows.affectedRows
   }
@@ -1275,7 +1296,7 @@ exports.getReviewHistoryStatsByCollection = async function (collectionId, startD
 
   sql = sql.replace(/additionalPredicates/g, additionalPredicates)
 
-  let [rows] = await dbUtils.pool.query(sql, binds)
+  let [rows] = await dbUtils.pool.query({sql, namedPlaceholders: true}, binds)
   return (rows[0])
 }
 
@@ -1927,7 +1948,6 @@ exports.cloneCollection = async function ({collectionId, userObject, name, descr
     }
 
     connection = await dbUtils.pool.getConnection()
-    connection.config.namedPlaceholders = false
     connection.query('set @srcCollectionId = ?, @userId = ?, @name = ?, @description = ?', [
       parseInt(collectionId),
       parseInt(userObject.userId),
@@ -2374,7 +2394,6 @@ exports.exportToCollection = async function ({srcCollectionId, dstCollectionId, 
       }
     }
     connection = await dbUtils.pool.getConnection()
-    connection.config.namedPlaceholders = false
     connection.query('set @srcCollectionId = ?, @dstCollectionId = ?, @userId = ?, @json = ?',
     [parseInt(srcCollectionId), parseInt(dstCollectionId), parseInt(userObject.userId), JSON.stringify(assetStigArguments)])
     const prepQueries = ['dropArg', 'createArg', 'dropCollectionSetting', 'createCollectionSetting', 'dropSrcReviewId', 'createSrcReviewId']
@@ -2489,7 +2508,7 @@ exports.exportToCollection = async function ({srcCollectionId, dstCollectionId, 
     progressJson.message = 'Unhandled error'
     progressJson.error = err
     progressJson.stack = err?.stack
-    progressCb({progressJson})
+    progressCb(progressJson)
     return null
   }
   finally {

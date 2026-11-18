@@ -1,39 +1,51 @@
 <script setup>
 import Splitter from 'primevue/splitter'
 import SplitterPanel from 'primevue/splitterpanel'
-import { ref, watch } from 'vue'
-import { useRouter } from 'vue-router'
+import { computed, watch } from 'vue'
 import MetricsSummaryGrid from '../../../components/common/MetricsSummaryGrid.vue'
+import { fetchCollectionAssetSummary } from '../../../shared/api/collectionsApi.js'
 import { useAsyncState } from '../../../shared/composables/useAsyncState.js'
+import { useQuerySelection } from '../../../shared/composables/useQuerySelection.js'
 import { buildLabelFilterParams } from '../../../shared/lib/labelFilters.js'
 import { fetchCollectionAssetStigs, fetchCollectionLabelSummary } from '../api/collectionApi.js'
-import { fetchCollectionAssetSummary } from '../../../shared/api/collectionsApi.js'
 
 const props = defineProps({
   collectionId: {
     type: [String],
     required: true,
   },
-  selectedLabelIds: {
+  selectedLabelNames: {
     type: Array,
     default: () => [],
+  },
+  // Gated by CollectionView.collectionReady
+  ready: {
+    type: Boolean,
+    default: true,
   },
 })
 
 const { state: labels, isLoading: labelsLoading, execute: loadLabels } = useAsyncState(
   () => fetchCollectionLabelSummary(
     props.collectionId,
-    buildLabelFilterParams(props.selectedLabelIds),
+    buildLabelFilterParams(props.selectedLabelNames),
   ),
   { initialState: [], immediate: false },
 )
 
-const selectedLabelId = ref(null)
-const isLabelSelected = ref(false)
+// The unlabeled row has a null labelId and name; the URL holds it as NO_LABEL
+const NO_LABEL = 'none'
+const selectedLabelKey = useQuerySelection('label')
+const isLabelSelected = computed(() => selectedLabelKey.value !== null)
+const selectedLabelId = computed(() => (selectedLabelKey.value === NO_LABEL ? null : selectedLabelKey.value))
+const selectedLabelName = computed(() => {
+  if (!isLabelSelected.value) {
+    return ''
+  }
+  return labels.value?.find(l => l.labelId === selectedLabelId.value)?.name ?? 'No label'
+})
 
-const router = useRouter()
-
-const { state: assets, isLoading: assetsLoading, error: assetsError, execute: loadAssets } = useAsyncState(
+const { state: assets, isLoading: assetsLoading, execute: loadAssets } = useAsyncState(
   () => {
     if (selectedLabelId.value === null) {
       return fetchCollectionAssetSummary(props.collectionId, { labelMatch: 'null' })
@@ -43,20 +55,47 @@ const { state: assets, isLoading: assetsLoading, error: assetsError, execute: lo
   { initialState: [], immediate: false },
 )
 
-const selectedAssetId = ref(null)
+const selectedAssetId = useQuerySelection('asset')
+const selectedAssetName = computed(() => assets.value?.find(a => a.assetId === selectedAssetId.value)?.name ?? '')
 
-const { state: assetStigs, isLoading: assetStigsLoading, error: assetStigsError, execute: loadAssetStigs } = useAsyncState(
+const { state: assetStigs, isLoading: assetStigsLoading, execute: loadAssetStigs } = useAsyncState(
   () => fetchCollectionAssetStigs(props.collectionId, selectedAssetId.value),
   { initialState: [], immediate: false },
 )
 
 // first load
-watch([() => props.collectionId, () => props.selectedLabelIds], () => {
+watch([() => props.ready, () => props.collectionId, () => props.selectedLabelNames], () => {
+  if (!props.ready) {
+    return
+  }
   loadLabels()
-  selectedLabelId.value = null
-  isLabelSelected.value = false
-  selectedAssetId.value = null
 }, { immediate: true, deep: true })
+
+// Keep the selected label (clicked or from the URL) while it is still listed, else clear both levels
+watch(labels, (newLabels) => {
+  const key = selectedLabelKey.value
+  if (key !== null && newLabels?.some(l => (l.labelId ?? NO_LABEL) === key)) {
+    loadAssets()
+  }
+  else {
+    selectedLabelKey.value = null
+    selectedAssetId.value = null
+    assets.value = []
+  }
+})
+
+// Same for the asset under the label; this tab never auto-selects one
+watch(assets, (newAssets) => {
+  if (selectedAssetId.value === null) {
+    return
+  }
+  if (newAssets?.some(a => a.assetId === selectedAssetId.value)) {
+    loadAssetStigs()
+  }
+  else {
+    selectedAssetId.value = null
+  }
+})
 
 // when an asset is picked
 watch(selectedAssetId, (newVal) => {
@@ -69,8 +108,7 @@ watch(selectedAssetId, (newVal) => {
 })
 
 function handleLabelSelect(labelId) {
-  isLabelSelected.value = true
-  selectedLabelId.value = labelId
+  selectedLabelKey.value = labelId ?? NO_LABEL
   selectedAssetId.value = null
   loadAssets()
 }
@@ -79,8 +117,11 @@ function handleAssetSelect(assetId) {
   selectedAssetId.value = assetId
 }
 
-function handleAssetStigAction(rowData) {
-  router.push({
+function assetReviewTo(rowData) {
+  if (!selectedAssetId.value) {
+    return null
+  }
+  return {
     name: 'collection-asset-review',
     params: {
       collectionId: props.collectionId,
@@ -88,7 +129,8 @@ function handleAssetStigAction(rowData) {
       benchmarkId: rowData.benchmarkId,
       revisionStr: rowData.revisionStr,
     },
-  })
+    query: buildLabelFilterParams(props.selectedLabelNames),
+  }
 }
 </script>
 
@@ -122,15 +164,10 @@ function handleAssetStigAction(rowData) {
 
       <SplitterPanel :size="33" :min-size="10">
         <div class="panel-content">
-          <div class="panel-header">
-            <h3>Assets</h3>
-          </div>
           <div class="grid-container">
-            <div v-if="assetsError" class="error-state">
-              {{ assetsError?.message || assetsError }}
-            </div>
             <MetricsSummaryGrid
-              v-else
+              title="Assets"
+              :badge="selectedLabelName"
               :api-metrics-summary="assets"
               agg-type="asset"
               :is-loading="assetsLoading"
@@ -147,23 +184,16 @@ function handleAssetStigAction(rowData) {
 
       <SplitterPanel :size="34" :min-size="10">
         <div class="panel-content">
-          <div class="panel-header">
-            <h3>Checklists</h3>
-            <span v-if="selectedAssetId" class="badge">Asset ID: {{ selectedAssetId }}</span>
-          </div>
           <div class="grid-container">
-            <div v-if="assetStigsError" class="error-state">
-              {{ assetStigsError?.message || assetStigsError }}
-            </div>
             <MetricsSummaryGrid
-              v-else
+              title="Checklists"
+              :badge="selectedAssetName"
               :api-metrics-summary="assetStigs"
               agg-type="unagg"
               :is-loading="assetStigsLoading"
               :empty-message="selectedAssetId ? 'No checklists associated with this asset. Try refresh.' : 'Select an asset to view its checklists.'"
               parent-agg-type="asset"
-              show-shield
-              @shield-click="handleAssetStigAction"
+              :shield-to="assetReviewTo"
               @refresh="loadAssetStigs"
             />
           </div>

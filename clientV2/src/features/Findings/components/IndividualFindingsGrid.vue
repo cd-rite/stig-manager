@@ -2,22 +2,32 @@
 import Column from 'primevue/column'
 import DataTable from 'primevue/datatable'
 import { computed, ref } from 'vue'
-import { useRouter } from 'vue-router'
+import { RouterLink } from 'vue-router'
 import bot2 from '../../../assets/bot2.svg'
 import shieldGreenCheck from '../../../assets/shield-green-check.svg'
 import LabelsRow from '../../../components/columns/LabelsRow.vue'
+import ColumnToggle from '../../../components/common/ColumnToggle.vue'
 import DensityControls from '../../../components/common/DensityControls.vue'
 import EngineBadge from '../../../components/common/EngineBadge.vue'
 import EngineIconCell from '../../../components/common/EngineIconCell.vue'
+import GridFilterButton from '../../../components/common/GridFilterButton.vue'
+import GridSearch from '../../../components/common/GridSearch.vue'
+import GridToolbar from '../../../components/common/GridToolbar.vue'
+import HighlightText from '../../../components/common/HighlightText.vue'
 import ManualBadge from '../../../components/common/ManualBadge.vue'
 import OverrideBadge from '../../../components/common/OverrideBadge.vue'
 import StatusBadge from '../../../components/common/StatusBadge.vue'
 import StatusFooter from '../../../components/common/StatusFooter.vue'
+import { useColumnVisibility } from '../../../shared/composables/useColumnVisibility.js'
 import { useGridDensity } from '../../../shared/composables/useGridDensity.js'
+import { useGridSearch } from '../../../shared/composables/useGridSearch.js'
 import { durationToNow } from '../../../shared/lib.js'
 import { getEngineDisplay } from '../../../shared/lib/checklistUtils.js'
+import { compactTablePt } from '../../../shared/lib/dataTablePt.js'
+import { capitalize, statusText } from '../../../shared/lib/exportCells.js'
+import { buildLabelFilterParams } from '../../../shared/lib/labelFilters.js'
 import { formatReviewDate } from '../../../shared/lib/reviewFormUtils.js'
-import StigPillStack from './StigPillStack.vue'
+import { rowHeightPx } from '../../../shared/lib/rowHeights.js'
 
 const props = defineProps({
   rows: { type: Array, default: () => [] },
@@ -36,29 +46,18 @@ const props = defineProps({
   // under the cci aggregator in "All STIGs" mode where one CCI maps to rules
   // across multiple STIGs.
   selectedBenchmarkId: { type: [String, null], default: null },
+  // Collection label filter, carried into Asset Review so its breadcrumb can return with it
+  selectedLabelNames: { type: Array, default: () => [] },
 })
 
 const emit = defineEmits(['retry'])
 
-const router = useRouter()
-
 const dataTableRef = ref(null)
 
-// Row geometry — values derived from CSS, not eyeballed:
-//   sizeMultiplier = 15px ≈ `.cell-text` font-size 1.05rem × line-height 1.3 at the 11px root.
-//                    Each density step adds exactly one rendered line of Detail/Comment.
-//   baseItemSize   = 36px ≈ cell padding (~6px) + 2 baseline lines of detail.
-// Combined with effectiveLineClamp = lineClamp + 2 (below), the floor row at
-// lineClamp=1 is 3 lines × 15 + 6 = 51px — just enough to fit the asset cell
-// with shield (~24px) + labels row (~14px) + padding. The asset cell is the
-// *floor*; Detail/Comment is the only growth driver beyond that.
-const { lineClamp, itemSize } = useGridDensity('findings-individual', 1, 36, 15)
-
-// Bias the user-facing line-clamp by +2 so even the most compact density shows
-// enough Detail/Comment lines to fill the asset-cell-with-labels floor. The
-// composable's lineClamp drives row height; this drives `-webkit-line-clamp`
-// on the clamped cells. Keeping them locked together prevents drift.
-const effectiveLineClamp = computed(() => lineClamp.value + 2)
+// Row geometry lives in useGridDensity's table (same model as
+// AggregatedFindingsGrid). lineClamp both sets the row height and drives the
+// Detail/Comment -webkit-line-clamp, so the two can't drift.
+const { itemSize: densityItemSize, gridStyle } = useGridDensity('findings-individual')
 
 // Decorate each row with:
 //   - labels: resolved {labelId,name,color} objects for LabelsRow (review payload
@@ -84,14 +83,42 @@ const decoratedRows = computed(() => {
   })
 })
 
-function onFooterAction(key) {
-  if (key === 'export') {
-    dataTableRef.value?.exportCSV()
-  }
-  else if (key === 'refresh') {
-    emit('retry')
-  }
-}
+const TOGGLE_COLUMNS = [
+  { field: 'assetName', header: 'Asset', locked: true },
+  { field: 'ts', header: 'Last changed' },
+  { field: 'stigs', header: 'STIGs' },
+  { field: 'detail', header: 'Detail' },
+  { field: 'comment', header: 'Comment' },
+  { field: 'resultEngine', header: 'Engine' },
+  { field: 'status', header: 'Status' },
+  { field: 'username', header: 'Reviewer' },
+]
+const { toggleableColumns, selectedColumns, visibleFields } = useColumnVisibility(TOGGLE_COLUMNS, 'findingsIndividual.columns')
+
+const stigIds = r => (r.stigs ?? []).map(s => s.benchmarkId)
+// Labels show inside the asset cell, so they search whenever Asset is visible
+const { term: searchTerm, filters: gridFilters, filteredRows, isFiltered, filterColumns, valueOptions, highlightTerm } = useGridSearch(decoratedRows, [
+  { field: 'assetName', header: 'Asset' },
+  { field: 'labels', header: 'Labels', filterValues: r => r.labels, multiple: true, shownWith: 'assetName' },
+  { field: 'stigs', header: 'STIGs', filterValues: stigIds, multiple: true },
+  { field: 'detail', header: 'Detail' },
+  { field: 'comment', header: 'Comment' },
+  { field: 'resultEngine', header: 'Engine', filterValues: r => capitalize(r._engineDisplay) },
+  { field: 'status', header: 'Status', filterValues: r => statusText(r.status) },
+  { field: 'username', header: 'Reviewer', filterValues: r => r.username },
+], { visibleFields })
+
+// itemSize must cover the tallest cell: a <tr>'s height is a minimum, so an
+// over-tall cell grows the row past itemSize and drifts the virtual scroller's
+// n × itemSize positioning. Text cells scale with lineClamp, but a labeled
+// asset cell has a fixed need (2.2rem shield row + 0.15rem gap + labels row +
+// cell padding), so floor the row height when labels are present. Label-free
+// result sets keep the denser geometry floor.
+const LABELED_ROW_MIN_PX = rowHeightPx('twoLine')
+const itemSize = computed(() => {
+  const hasLabels = decoratedRows.value.some(r => r.labels.length)
+  return hasLabels ? Math.max(densityItemSize.value, LABELED_ROW_MIN_PX) : densityItemSize.value
+})
 
 // Prefer the STIG currently scoped in the parent; otherwise the first one the
 // row reports. Multi-entry rows happen under the cci aggregator + "All STIGs".
@@ -106,12 +133,12 @@ function pickStigForRow(row) {
   return stigs[0] ?? null
 }
 
-function openAssetReview(row) {
+function assetReviewTo(row) {
   const stig = pickStigForRow(row)
   if (!stig?.benchmarkId || !stig?.revisionStr || !props.collectionId) {
-    return
+    return null
   }
-  router.push({
+  return {
     name: 'collection-asset-review',
     params: {
       collectionId: props.collectionId,
@@ -119,229 +146,273 @@ function openAssetReview(row) {
       benchmarkId: stig.benchmarkId,
       revisionStr: stig.revisionStr,
     },
-    query: { ruleId: row.ruleId },
-  })
+    query: { ...buildLabelFilterParams(props.selectedLabelNames), ruleId: row.ruleId },
+  }
 }
 
-const dataTablePt = {
-  tableContainer: { style: { height: '100%' } },
-  // Use width:100% (not minWidth) — minWidth forces the table to expand past
-  // its container when fixed columns sum past it, producing a horizontal
-  // scrollbar. width:100% sizes the table to the container; flex columns
-  // (Detail / Comment) absorb the remainder.
+// Standard app table PT (compactTablePt) with two density-specific additions:
+// rows are pinned to the density-driven height, and body cells are top-aligned
+// with tight padding so short cells line up with multi-line Detail/Comment and
+// the row-height math stays honest. The bodyCell override keeps compactTablePt's
+// font size (later padding wins over the base's).
+const baseTablePt = compactTablePt({ headerPadding: '0.4rem 0.5rem' })
+const tablePt = {
+  ...baseTablePt,
+  tableContainer: { style: 'background: var(--p-datatable-row-background); height: 100%;' },
   table: { style: { tableLayout: 'fixed', width: '100%' } },
-  // Pin every row to a fixed height driven by `--item-size` so virtual-scroll's
-  // position math (n * itemSize) stays correct. overflow:hidden clips wrapping
-  // labels / long detail text that exceed the budgeted height.
   bodyRow: { style: { height: 'var(--item-size)', overflow: 'hidden' } },
-  footer: { style: { padding: '0', border: 'none' } },
-}
-
-// Flex columns (Detail / Comment / Asset / STIGs) — top-aligned, overflow hidden
-// so multi-line content is clipped by the pinned row height.
-const flexCellPt = {
-  bodyCell: {
-    style: {
-      padding: '0.15rem 0.5rem',
-      verticalAlign: 'top',
-      overflow: 'hidden',
-    },
+  column: {
+    ...baseTablePt.column,
+    // overflow: hidden clips over-tall cells at the cell level — a <tr> cannot
+    // clip, and rows that outgrow itemSize desync the virtual scroller.
+    bodyCell: { style: `${baseTablePt.column.bodyCell.style} padding: 0.15rem 0.5rem; vertical-align: top; overflow: hidden;` },
   },
-  headerCell: { style: { padding: '0.4rem 0.5rem' } },
 }
 
-// Asset and STIGs cells reuse flexCellPt — both flex, both clip overflow,
-// labels (asset) and pills (stigs) wrap within the cell.
-const assetCellPt = flexCellPt
-const stigsCellPt = flexCellPt
-
-// Simple text columns (Status, Reviewer) — same padding as the flex cells but
-// no overflow constraint since their content is single-line.
-const textCellPt = {
-  bodyCell: { style: { padding: '0.15rem 0.5rem', verticalAlign: 'top' } },
-  headerCell: { style: { padding: '0.4rem 0.5rem' } },
-}
-
-// Centered + tight-padding cell, shared by the engine icon column and the
-// clock-style "last action" timestamp column. Tight padding keeps these narrow
-// columns from claiming horizontal space they don't need.
-const compactColumnPt = {
-  bodyCell: { style: { padding: '0.15rem 0', textAlign: 'center', verticalAlign: 'top' } },
-  headerCell: { style: { padding: '0.4rem 0', textAlign: 'center' } },
-}
+// The one per-column PT every table in the app uses: a header border-right.
+const borderPt = { headerCell: { style: 'border-right: 1px solid var(--color-border-default)' } }
+const centerBorderPt = { ...borderPt, columnHeaderContent: { style: 'justify-content: center;' } }
 </script>
 
 <template>
-  <div class="ind-grid-panel" :style="{ '--line-clamp': effectiveLineClamp, '--item-size': `${itemSize}px` }">
-    <header class="ind-grid-panel__header">
-      <h3 class="ind-grid-panel__title">
-        Individual Findings
-      </h3>
-      <span v-if="selectedAggregated" class="ind-grid-panel__context">
-        for {{ selectedAggregated.groupId ?? selectedAggregated.ruleId ?? selectedAggregated.cci }}
-      </span>
-      <DensityControls grid-key="findings-individual" :default-line-clamp="1" class="ind-grid-panel__density" />
-    </header>
+  <div class="ind-grid-panel" :style="{ ...gridStyle, '--item-size': `${itemSize}px` }">
+    <!-- Everything scrolls together: below __inner's min-width the whole stack
+         (header, table, footer) scrolls horizontally as one unit. -->
+    <div class="ind-grid-panel__inner">
+      <header class="ind-grid-panel__header">
+        <div class="ind-grid-panel__header-left">
+          <span class="ind-grid-panel__title">
+            <i class="pi pi-list-check ind-grid-panel__title-icon" />
+            Individual Findings
+          </span>
+          <span v-if="selectedAggregated" class="ind-grid-panel__context">
+            for {{ selectedAggregated.groupId ?? selectedAggregated.ruleId ?? selectedAggregated.cci }}
+          </span>
+        </div>
+        <DensityControls grid-key="findings-individual" />
+      </header>
+      <GridToolbar v-if="selectedAggregated && !error">
+        <GridSearch v-model="searchTerm" label="Search reviews" placeholder="Search reviews..." />
+        <template #end>
+          <GridFilterButton v-model="gridFilters" :columns="filterColumns" :value-options="valueOptions" />
+          <ColumnToggle v-model="selectedColumns" :columns="toggleableColumns" />
+        </template>
+      </GridToolbar>
 
-    <div v-if="error" class="ind-grid-panel__error">
-      <p>Couldn't load reviews.</p>
-      <button type="button" class="ind-grid-panel__retry" @click="emit('retry')">
-        Retry
-      </button>
-    </div>
+      <div v-if="error" class="ind-grid-panel__error">
+        <p>Couldn't load reviews.</p>
+        <button type="button" class="ind-grid-panel__retry" @click="emit('retry')">
+          Retry
+        </button>
+      </div>
 
-    <div v-else-if="!selectedAggregated" class="ind-grid-empty">
-      <i class="pi pi-arrow-left ind-grid-empty__hint-icon" />
-      <span>Select a finding to view assets</span>
-    </div>
+      <div v-else-if="!selectedAggregated" class="ind-grid-empty">
+        <i class="pi pi-arrow-left ind-grid-empty__hint-icon" />
+        <span>Select a finding to view assets</span>
+      </div>
 
-    <DataTable
-      v-else
-      ref="dataTableRef"
-      :value="decoratedRows"
-      :loading="isLoading"
-      data-key="_rowKey"
-      scrollable
-      scroll-height="flex"
-      :virtual-scroller-options="{ itemSize }"
-      striped-rows
-      class="ind-grid-panel__table"
-      :pt="dataTablePt"
-    >
-      <Column field="assetName" header="Asset" sortable :style="{ width: '18rem', minWidth: '12rem' }" :pt="assetCellPt">
-        <template #body="{ data }">
-          <div class="asset-cell">
-            <div class="asset-cell__name-row">
-              <div class="asset-cell__name" :title="data.assetName">
-                {{ data.assetName }}
-              </div>
-              <button
-                type="button"
-                class="shield-action"
-                title="Open Asset Review"
-                @click.stop="openAssetReview(data)"
-              >
-                <img :src="shieldGreenCheck" width="14" height="14" alt="Review">
-              </button>
-            </div>
-            <LabelsRow v-if="data.labels?.length" :labels="data.labels" compact />
-          </div>
-        </template>
-      </Column>
-      <Column header="STIGs" :style="{ width: '10rem', minWidth: '8rem' }" :pt="stigsCellPt">
-        <template #body="{ data }">
-          <StigPillStack :stigs="data.stigs ?? []" :item-size="itemSize" />
-        </template>
-      </Column>
-      <Column field="detail" header="Detail" :style="{ minWidth: '12rem' }" :pt="flexCellPt">
-        <template #body="{ data }">
-          <span class="cell-text cell-text--clamped" :title="data.detail">{{ data.detail || '—' }}</span>
-        </template>
-      </Column>
-      <Column field="comment" header="Comment" :style="{ minWidth: '12rem' }" :pt="flexCellPt">
-        <template #body="{ data }">
-          <span class="cell-text cell-text--clamped" :title="data.comment">{{ data.comment || '—' }}</span>
-        </template>
-      </Column>
-      <Column :pt="compactColumnPt" :style="{ width: '2.25rem', minWidth: '2.25rem' }">
-        <template #header>
-          <img :src="bot2" alt="" class="engine-header-icon" title="Result engine">
-        </template>
-        <template #body="{ data }">
-          <EngineIconCell :display="data._engineDisplay" />
-        </template>
-      </Column>
-      <Column header="Status" :style="{ width: '4.5rem', minWidth: '4rem' }" :pt="textCellPt">
-        <template #body="{ data }">
-          <StatusBadge :status="data._statusLabel" />
-        </template>
-      </Column>
-      <Column field="username" header="Reviewer" sortable :style="{ width: '8rem', minWidth: '7rem' }" :pt="textCellPt">
-        <template #body="{ data }">
-          <span class="cell-text">{{ data.username || '—' }}</span>
-        </template>
-      </Column>
-      <Column field="ts" sortable :style="{ width: '4rem', minWidth: '4rem' }" :pt="compactColumnPt">
-        <template #header>
-          <i class="pi pi-clock" title="Last action" />
-        </template>
-        <template #body="{ data }">
-          <span class="cell-text cell-text--dim" :title="data._tsFormatted">{{ data._durationLabel }}</span>
-        </template>
-      </Column>
-
-      <template #footer>
-        <StatusFooter
-          :metrics="[]"
-          :total-count="rows.length"
-          total-label="reviews"
-          :show-refresh="true"
-          :show-export="true"
-          @action="onFooterAction"
+      <div v-else class="table-container">
+        <DataTable
+          ref="dataTableRef"
+          :value="filteredRows"
+          :loading="isLoading"
+          data-key="_rowKey"
+          export-filename="Finding Details"
+          scrollable
+          scroll-height="flex"
+          resizable-columns
+          column-resize-mode="fit"
+          :virtual-scroller-options="{ itemSize }"
+          striped-rows
+          class="ind-grid-panel__table"
+          :pt="tablePt"
         >
-          <template #right-extra>
-            <span class="status-cluster">
-              <span class="status-cluster__group" title="Engine attribution">
-                <ManualBadge :count="statusCounts.manual" />
-                <EngineBadge :count="statusCounts.engine" />
-                <OverrideBadge :count="statusCounts.override" />
-              </span>
-              <span class="status-cluster__divider">|</span>
-              <span class="status-cluster__group" title="Submission status">
-                <StatusBadge status="saved" :count="statusCounts.saved" />
-                <StatusBadge status="submitted" :count="statusCounts.submitted" />
-                <StatusBadge status="rejected" :count="statusCounts.rejected" />
-                <StatusBadge status="accepted" :count="statusCounts.accepted" />
-              </span>
-            </span>
+          <Column field="assetName" header="Asset" sortable :style="{ width: '18rem', minWidth: '12rem' }" :pt="borderPt">
+            <template #body="{ data }">
+              <div class="asset-cell">
+                <div class="asset-cell__name-row">
+                  <div class="asset-cell__name" :title="data.assetName">
+                    <HighlightText :text="data.assetName" :term="highlightTerm('assetName')" />
+                  </div>
+                  <RouterLink v-if="assetReviewTo(data)" v-slot="{ href, navigate }" :to="assetReviewTo(data)" custom>
+                    <a :href="href" class="shield-action" title="Open Asset Review" @click.stop="navigate">
+                      <img :src="shieldGreenCheck" width="14" height="14" alt="Review">
+                    </a>
+                  </RouterLink>
+                </div>
+                <LabelsRow v-if="data.labels?.length" :labels="data.labels" :search-term="highlightTerm('labels')" compact />
+              </div>
+            </template>
+          </Column>
+          <!-- Export-only columns: labels render inside the Asset cell, and the rule
+               varies per row under the CCI aggregator. -->
+          <Column field="labels" header="Labels" hidden />
+          <Column field="ruleId" header="Rule" hidden />
+          <Column v-if="visibleFields.has('ts')" field="ts" export-header="Last changed" sortable :style="{ width: '4.5rem', minWidth: '4.5rem', textAlign: 'center' }" :pt="centerBorderPt">
+            <template #header>
+              <i class="pi pi-clock" title="Last action" />
+            </template>
+            <template #body="{ data }">
+              <span class="dim-value" :title="data._tsFormatted">{{ data._durationLabel }}</span>
+            </template>
+          </Column>
+          <Column v-if="visibleFields.has('stigs')" header="STIGs" field="stigs" :style="{ width: '14rem', minWidth: '11rem' }" :pt="borderPt">
+            <template #body="{ data }">
+              <span class="cell-text cell-text--clamped" :title="(data.stigs ?? []).map(s => s.benchmarkId).join(', ')"><HighlightText :text="(data.stigs ?? []).map(s => s.benchmarkId).join(', ') || '—'" :term="highlightTerm('stigs')" /></span>
+            </template>
+          </Column>
+          <Column v-if="visibleFields.has('detail')" field="detail" header="Detail" :style="{ minWidth: '12rem' }" :pt="borderPt">
+            <template #body="{ data }">
+              <span class="cell-text cell-text--clamped" :title="data.detail"><HighlightText :text="data.detail || '—'" :term="highlightTerm('detail')" /></span>
+            </template>
+          </Column>
+          <Column v-if="visibleFields.has('comment')" field="comment" header="Comment" :style="{ minWidth: '12rem' }" :pt="borderPt">
+            <template #body="{ data }">
+              <span class="cell-text cell-text--clamped" :title="data.comment"><HighlightText :text="data.comment || '—'" :term="highlightTerm('comment')" /></span>
+            </template>
+          </Column>
+          <Column v-if="visibleFields.has('resultEngine')" field="resultEngine" export-header="Engine" :pt="centerBorderPt" :style="{ width: '2.8rem', minWidth: '2.8rem', textAlign: 'center' }">
+            <template #header>
+              <img :src="bot2" alt="" class="engine-header-icon" title="Result engine">
+            </template>
+            <template #body="{ data }">
+              <EngineIconCell :display="data._engineDisplay" />
+            </template>
+          </Column>
+          <Column v-if="visibleFields.has('status')" header="Status" field="status" :style="{ width: '5.5rem', minWidth: '5.5rem', textAlign: 'center' }" :pt="centerBorderPt">
+            <template #body="{ data }">
+              <StatusBadge :status="data._statusLabel" />
+            </template>
+          </Column>
+          <Column v-if="visibleFields.has('username')" field="username" header="Reviewer" sortable :style="{ width: '8rem', minWidth: '7rem' }" :pt="borderPt">
+            <template #body="{ data }">
+              <span :title="data.username"><HighlightText :text="data.username || '—'" :term="highlightTerm('username')" /></span>
+            </template>
+          </Column>
+
+          <template #empty>
+            <div v-if="isFiltered && rows.length" class="ind-grid-no-match">
+              No reviews match the current search and filters.
+            </div>
           </template>
-        </StatusFooter>
-      </template>
-    </DataTable>
+
+          <template #footer>
+            <StatusFooter
+              :dt="dataTableRef"
+              :metrics="[]"
+              :total-count="rows.length"
+              :filtered-count="isFiltered ? filteredRows.length : null"
+              total-label="reviews"
+              :show-refresh="true"
+              :show-export="true"
+              @refresh="emit('retry')"
+            >
+              <template #right-extra>
+                <span class="status-cluster">
+                  <span class="status-cluster__group" title="Engine attribution">
+                    <ManualBadge :count="statusCounts.manual" />
+                    <EngineBadge :count="statusCounts.engine" />
+                    <OverrideBadge :count="statusCounts.override" />
+                  </span>
+                  <span class="status-cluster__divider">|</span>
+                  <span class="status-cluster__group" title="Submission status">
+                    <StatusBadge status="saved" :count="statusCounts.saved" />
+                    <StatusBadge status="submitted" :count="statusCounts.submitted" />
+                    <StatusBadge status="rejected" :count="statusCounts.rejected" />
+                    <StatusBadge status="accepted" :count="statusCounts.accepted" />
+                  </span>
+                </span>
+              </template>
+            </StatusFooter>
+          </template>
+        </DataTable>
+      </div>
+    </div>
   </div>
 </template>
 
 <style scoped>
 .ind-grid-panel {
   height: 100%;
+  overflow-x: auto;
+  overflow-y: hidden;
+  background: var(--color-background-dark);
+  border: 1px solid var(--color-border-default);
+  border-radius: 6px;
+}
+
+/* The scrollable content. It never shrinks below min-width; once the panel is
+   narrower, the panel's overflow-x scrolls this whole stack — header, table,
+   and footer — together as one unit. The floor has two jobs under the table's
+   fixed layout: stay above the fixed-width columns' 52.8rem sum so the table
+   can never overflow into its own horizontal scrollbar, and reserve ~7rem each
+   for Detail and Comment — fixed layout ignores cell min-width (the columns'
+   minWidths are column-resize floors only), so this is what keeps them from
+   collapsing to slivers. */
+.ind-grid-panel__inner {
+  height: 100%;
+  min-width: 67rem;
   display: flex;
   flex-direction: column;
   overflow: hidden;
-  background: var(--color-background-darkest);
 }
 
 .ind-grid-panel__header {
   display: flex;
   align-items: center;
-  gap: 0.5rem;
-  padding: 0.4rem 0.6rem;
+  justify-content: space-between;
+  gap: 0.5rem 0.75rem;
+  padding: 0.5rem 0.75rem;
   background: var(--color-background-dark);
   border-bottom: 1px solid var(--color-border-default);
-  min-height: 28px;
+  flex-shrink: 0;
+}
+
+.ind-grid-panel__header-left {
+  display: flex;
+  align-items: center;
+  gap: 0.5rem;
+  min-width: 0;
 }
 
 .ind-grid-panel__title {
+  display: inline-flex;
+  align-items: center;
   margin: 0;
-  font-size: 1.1rem;
-  font-weight: 600;
-  color: var(--color-text-primary);
+  font-size: var(--text-lg);
+  font-weight: 700;
+  color: var(--color-text-bright);
   letter-spacing: 0.02em;
+  white-space: nowrap;
+}
+
+.ind-grid-panel__title-icon {
+  color: var(--color-primary-highlight);
+  margin-right: 0.35rem;
 }
 
 .ind-grid-panel__context {
-  font-size: 1.1rem;
+  font-size: var(--text-lg);
   color: var(--color-text-dim);
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
 }
 
-.ind-grid-panel__density {
-  margin-left: auto;
+.table-container {
+  flex: 1;
+  min-height: 0;
+  overflow: hidden;
+  display: flex;
+  flex-direction: column;
+  user-select: none;
 }
 
 .ind-grid-panel__error {
   padding: 1rem;
   text-align: center;
   color: var(--color-text-error);
-  font-size: 1rem;
+  font-size: var(--text-md);
 }
 
 .ind-grid-panel__retry {
@@ -359,6 +430,12 @@ const compactColumnPt = {
   min-height: 0;
 }
 
+.ind-grid-no-match {
+  padding: 3rem;
+  text-align: center;
+  color: var(--color-text-dim);
+}
+
 .ind-grid-empty {
   flex: 1;
   display: flex;
@@ -366,7 +443,7 @@ const compactColumnPt = {
   justify-content: center;
   gap: 0.5rem;
   color: var(--color-text-dim);
-  font-size: 1rem;
+  font-size: var(--text-md);
   padding: 2rem;
 }
 
@@ -374,15 +451,17 @@ const compactColumnPt = {
   color: var(--color-primary-highlight);
 }
 
-.cell-text {
-  font-size: 1.05rem;
-  line-height: 1.3;
-  color: var(--color-text-primary);
+.dim-value {
+  color: var(--color-text-dim);
 }
 
-.cell-text--dim {
-  color: var(--color-text-dim);
-  font-size: 1rem;
+/* Size and line height come from the grid geometry (useGridDensity textSize),
+   so N clamped lines fill exactly N rows. Only the clamped Detail/Comment
+   cells use it. */
+.cell-text {
+  font-size: var(--cell-font-size);
+  line-height: var(--cell-line-height, 1.3);
+  color: var(--color-text-primary);
 }
 
 .cell-text--clamped {
@@ -417,7 +496,7 @@ const compactColumnPt = {
   min-width: 0;
   color: var(--color-text-bright);
   font-weight: 500;
-  font-size: 1.05rem;
+  font-size: var(--text-md);
   /* Pin to 1 line so the asset cell is constant-height regardless of density.
      Detail / Comment are the only growth driver — keeps the linear itemSize
      math honest. Long names truncate; full name in the title attribute. */
@@ -427,8 +506,8 @@ const compactColumnPt = {
 }
 
 .shield-action {
-  width: 24px;
-  height: 24px;
+  width: 2.2rem;
+  height: 2.2rem;
   flex-shrink: 0;
   display: flex;
   align-items: center;
@@ -437,6 +516,7 @@ const compactColumnPt = {
   border: none;
   border-radius: 4px;
   cursor: pointer;
+  text-decoration: none;
   opacity: 0.5;
   transition: opacity 0.15s, transform 0.15s, background-color 0.15s;
 }
@@ -483,18 +563,5 @@ const compactColumnPt = {
 
 .status-cluster__divider {
   color: var(--color-border-default);
-}
-
-:deep(.p-datatable-thead > tr > th) {
-  background: var(--color-background-dark);
-  color: var(--color-text-bright);
-  font-size: 1.1rem;
-  font-weight: 600;
-  letter-spacing: 0.02em;
-  border-bottom: 1px solid var(--color-border-default);
-}
-
-:deep(.p-datatable-tbody > tr:hover) {
-  background: var(--color-background-light) !important;
 }
 </style>

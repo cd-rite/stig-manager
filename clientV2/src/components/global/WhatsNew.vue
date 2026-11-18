@@ -1,14 +1,19 @@
 <script setup>
 import Button from 'primevue/button'
 import Dialog from 'primevue/dialog'
-import { computed, onMounted, ref } from 'vue'
-import { api } from '../../shared/api/apiClient.js'
+import { computed, onMounted, ref, watch } from 'vue'
 import { useGlobalError } from '../../shared/composables/useGlobalError.js'
+import { useWebPreferences } from '../../shared/composables/useWebPreferences.js'
 import { useGlobalAppStore } from '../../shared/stores/globalAppStore.js'
 import WhatsNewContent from './WhatsNewContent.vue'
 import { Sources } from './whatsNewSources.js'
 
+// 'settled' fires once the dialog has been dismissed or was never needed, so
+// the app can hold other first-load overlays until then.
+const emit = defineEmits(['settled'])
+
 const globalAppStore = useGlobalAppStore()
+const { preferences, patchPreferences } = useWebPreferences()
 const { triggerError } = useGlobalError()
 const visible = ref(false)
 const lastShownDate = ref('')
@@ -38,10 +43,12 @@ function normalizeDate(dateStr) {
   return dateStr
 }
 
+// This client keeps its own list of entries, so it tracks the last one seen
+// under its own preference rather than the legacy client's lastWhatsNew.
+const PREFERENCE_KEY = 'lastWhatsNewV2'
+
 function checkAndShow() {
-  const user = globalAppStore.user
-  let lastWhatsNew = user?.webPreferences?.lastWhatsNew || '1970-01-01'
-  lastWhatsNew = normalizeDate(lastWhatsNew)
+  const lastWhatsNew = normalizeDate(preferences.value[PREFERENCE_KEY] || '1970-01-01')
 
   // Store needed for filtering
   lastShownDate.value = lastWhatsNew
@@ -55,11 +62,7 @@ function checkAndShow() {
 async function handleDontShowAgain() {
   const latestDate = Sources[0].date
   try {
-    await api.patch('/user/web-preferences', { lastWhatsNew: latestDate })
-    // update shallowly even though it might not be needed...
-    if (globalAppStore.user && globalAppStore.user.webPreferences) {
-      globalAppStore.user.webPreferences.lastWhatsNew = latestDate
-    }
+    await patchPreferences({ [PREFERENCE_KEY]: latestDate })
     visible.value = false
   }
   catch (error) {
@@ -71,6 +74,15 @@ async function handleDontShowAgain() {
 onMounted(() => {
   if (globalAppStore.user) {
     checkAndShow()
+  }
+  if (!visible.value) {
+    emit('settled')
+  }
+})
+
+watch(visible, (isVisible) => {
+  if (!isVisible) {
+    emit('settled')
   }
 })
 </script>
@@ -85,7 +97,7 @@ onMounted(() => {
     :closable="true"
     :pt="dialogPt"
   >
-    <WhatsNewContent :features="newFeatures" />
+    <WhatsNewContent :features="newFeatures" @tour-started="visible = false" />
 
     <template #footer>
       <div class="footer-actions">

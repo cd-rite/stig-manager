@@ -1,3 +1,75 @@
+Unreleased
+----------
+
+Changes:
+
+  - (UI) Added a preview of the new STIG Manager web client, served alongside the legacy client at ``/client-v2/``. Both clients use the same API and data. The preview covers the collection and meta-collection dashboards, the asset review and collection review workspaces, the findings report and POA&M export, the checklist import wizard (CKL, CKLB, XCCDF and zip archives), checklist and CSV exports with classification markings, collection management, the STIG library with full-text rule search and revision diffs, and application management (users, user groups, collections, STIGs, service jobs, application info, log stream and appdata transfer). Every view is addressable by URL, and a Recent Views list replaces the legacy client's workspace tabs.
+  - (UI) Added guided tours and a What's New panel to the new client. The tours a user has seen are recorded in their web preferences.
+  - (UI) The legacy client shows a "Try the new UI" node at the bottom of the Navigation Tree and a What's New entry introducing the preview. The legacy client remains the default and is otherwise unchanged.
+  - (UI) Both clients share one OIDC worker and re-authentication page. The new client signs in with a single redirect URI and returns the user to the page they requested.
+  - (API) Added ``STIGMAN_CLIENT_HISTORY_BASE``, which switches the new client from ``#`` fragment URLs to hashless (HTML5 history) URLs, and ``STIGMAN_CLIENT_NEXT_DIRECTORY``, the location of the new client files. The API serves the new client and its ``Env.js`` at ``/client-v2/``.
+  - (API) Added a ``tours`` property to the user web preferences schema.
+  - (Docs) Added a New Client section describing the new UI and preserved the legacy client documentation under a Legacy Client section. Documented hashless URLs, their reverse proxy requirements, and the OIDC redirect URIs each client needs.
+  - (Tests) Added the clientV2 unit test suite to CI, a unit test for ``STIGMAN_CLIENT_HISTORY_BASE``, and a binary test step that verifies both clients are served.
+  - (Dependencies) Various security and maintenance updates.
+
+Note 1: The new client is a preview released for user feedback. The legacy client remains the default, and existing links and bookmarks are unaffected. Report problems and suggestions at https://github.com/NUWCDIVNPT/stig-manager/issues.
+
+Note 2: Before users can sign in to the new client, add its redirect URIs to the OIDC client registration: ``<STIG Manager URL>/client-v2/`` and ``<STIG Manager URL>/client-v2/reauth.html``. See the Authentication and Identity documentation.
+
+Note 3: The new client uses ``#`` fragment URLs by default. Email gateways, Teams, ticketing systems and link scanners often drop or rewrite the fragment, so a shared link opens the landing page instead of the intended view. Deployments whose users share links through such systems should set ``STIGMAN_CLIENT_HISTORY_BASE`` to the public path at which STIG Manager is served (``/`` or ``/stigman/``) and ensure the reverse proxy forwards every path under ``/client-v2/`` to the API. See the Reverse Proxy documentation.
+
+1.6.18
+-------
+
+Changes:
+
+  - (API) Review aging rules now require a ``triggerInterval`` of at least 3600 seconds (one hour). Existing rules below the minimum are raised to 3600 seconds and disabled by a migration so the collection owner can review and re-enable them.
+  - (API) Fixed the review aging task failing for reviews whose rule appears in more than one STIG. Such reviews were selected once per STIG, which aborted the metrics refresh for the collection, and a failed collection left the task unable to process later collections in the same run. Benchmark-targeted rules now select only reviews on assets assigned that STIG.
+  - (API) Added the ``labelId``, ``labelName``, and ``labelMatch`` query parameters to the collection checklist endpoint (``getChecklistByCollectionStig``). When present, per-rule result and status counts include only the assets matching the filter.
+  - (API) The ``labelName`` query parameter now allows reserved characters in label names.
+  - (API) Job run output now includes a ``seq`` property, returns ``taskId`` as a string, and marks the task fields as nullable, matching the ``JobRunOutput`` schema to the actual output.
+  - (UI) The review aging rule editor no longer accepts a blank interval, which was saved as 0.
+  - (Tests) Added integration tests for the review aging interval minimum, the migration that disables sub-minimum rules, and metrics refresh for reviews shared across STIGs. Updated the API test suite to ``mocha`` v12 and ``mochawesome`` v8.
+  - (Dependencies) Updated ``undici`` to v8.12.3, ``multer`` to v2.5.0, and ``compression`` to v1.8.2. Various security and maintenance updates.
+
+Note 1: Review aging rules with a ``triggerInterval`` below 3600 seconds have been set to 3600 seconds and disabled. Collection owners should review these rules and re-enable them if the one-hour interval is intended.
+
+Note 2: This release includes a database migration to support the review aging changes.
+
+1.6.17
+-------
+
+Changes:
+
+  - (API) Raised the minimum supported MySQL release to 8.4.0. The API no longer starts when connected to a MySQL release older than 8.4.0, and the startup warning for untested 8.0.x releases was removed.
+  - (API) Named placeholders are now enabled per query instead of on the pooled connection, following the ``mysql2`` update in which each pooled connection has its own configuration.
+  - (API/UI) ``STIGMAN_JWT_SCOPE_CLAIM`` now accepts a comma-separated list of claim names, such as ``scp,roles``. The scopes found in each named claim are combined, and each claim may hold either a space-separated string or an array of strings. This allows one deployment to accept both interactive user tokens and service account tokens from providers that convey application permissions in a different claim, such as Azure Entra ID tokens issued through the client credentials flow.
+  - (UI) When an access token yields no scopes, the client error now lists each checked claim and describes the value found, instead of reporting only the first claim name.
+  - (Tests) Stabilized the job and log stream integration tests, which depend on asynchronous server behavior, and raised the default test timeout.
+  - (Tests) Added unit tests for scope claim parsing and state tests for token validation with multiple scope claims.
+  - (Docs) Updated the MySQL requirements to reflect the 8.4.0 minimum.
+  - (Docs) Documented the scope claim list
+  - (Dependencies) Updated ``mysql2`` to v3.24.3, ``multer`` to v2.3.0, ``js-yaml`` to v4.3.2, and ``qs`` to v6.16.0. Various security and maintenance updates.
+
+Note: MySQL 8.4.0 or later is now required. The API will not start when provided with a MySQL release older than 8.4.0. The MySQL 8.0.x series has reached end of life and is no longer supported; update to the latest MySQL 8.4.x release before upgrading to this version of STIG Manager.
+
+1.6.16
+-------
+
+Changes:
+
+  - (API) Added ``labelName``, ``labelId``, and ``labelMatch`` query parameters to the collection findings and collection reviews endpoints (``getFindingsByCollection``, ``getReviewsByCollection``), so the Findings report and its review detail pane can be filtered by label (#2146, #2151)
+  - (API) Improved the collection findings query plan by constraining the review join to the collection's assets; on large review tables the findings report is now roughly an order of magnitude faster (#2146)
+  - (API) Fixed label-filtered queries being formatted twice, which corrupted the query when a label name contained ``?`` and another bind-bearing filter was present (#2147)
+  - (API) Checklist (CKL/CKLB) export now derives ``WEB_OR_DATABASE`` solely from the asset's ``cklWebOrDatabase`` metadata value (compared case-insensitively) instead of from the presence of ``cklHostName``; ``cklHostName`` replaces the asset name in ``HOST_NAME`` only when the asset exports as Web or Database (#2149)
+  - (API) Added the foundation of an API event framework, with new ``STIGMAN_EVENTS_ENABLED`` and ``STIGMAN_EVENTS_MAX_BODY`` environment variables; no API operation emits events yet, so the framework is inert in this release (#2139)
+  - (UI) Fixed the review aging rules grid sending ``updateField`` and ``updateValue`` for non-update rules, which the API rejected (#2137)
+  - (Docs) Added a browseable API Reference, rendered from the OpenAPI specification, and a Log Stream WebSocket API reference, rendered from the AsyncAPI specification, to the documentation (#2138)
+  - (Dependencies) Update ``js-yaml`` to v4.3.1 to resolve CVE-2026-59870
+
+Note: Checklist export behavior has changed for assets whose ``cklHostName`` metadata is set but whose ``cklWebOrDatabase`` metadata is absent or not ``true``. Previously such assets exported with ``WEB_OR_DATABASE`` set to ``true`` and ``HOST_NAME`` set to the ``cklHostName`` value; they now export with ``WEB_OR_DATABASE`` set to ``false`` and ``HOST_NAME`` set to the asset name. Assets imported from checklists by the STIG Manager Client populate ``cklWebOrDatabase`` and are unaffected. Assets whose metadata was set by other means should have ``cklWebOrDatabase`` set to ``true`` if they are intended to export as Web or Database.
+
 1.6.15
 -------
 
@@ -188,7 +260,7 @@ Changes:
   - (API/UI) feature: Bulk assignment of Collection Grants to User Groups
   - (UI) enhancement: Handle cross-origin OIDC with mTLS by pre-fetching openid-config from main thread
   - (UI) enhancement: handle state mismatch by auto redirecting to OIDC Provider for smoother reauth UX
- 
+
 Note: This release includes the new Log Stream feature. If STIGMan has been deployed behind a reverse proxy, additional configuration may be required for it to function correctly. Please refer to the [STIG Manager documentation](https://stig-manager.readthedocs.io/en/latest/installation-and-setup/reverse-proxy.html#proxy-requirements-for-streaming-sse-and-websocket-endpoints) for guidance on configuring your reverse proxy to support streaming endpoints and WebSockets. This feature can be disabled by setting the environment variable `STIGMAN_EXPERIMENTAL_LOGSTREAM` to `false` if necessary.
 
 1.5.14

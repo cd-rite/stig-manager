@@ -346,13 +346,13 @@ exports.queryBenchmarkRules = async function ( benchmarkId, revisionStr, inProje
             'cci', rgrcc.cci,
             'apAcronym', cci.apAcronym,
             'definition',  cci.definition,
-            'control', cr.indexDisa
+            'control', crm.parentControl
           )
         )
         from
           rev_group_rule_cci_map rgrcc
           inner join cci cci using (cci)
-          left join cci_reference_map cr using (cci)
+          left join cci_reference_map crm using (cci)
         where
           rgrcc.rgrId = rgr.rgrId
         ), 
@@ -440,11 +440,12 @@ exports.queryRules = async function ( ruleId, inProjection ) {
   if ( inProjection?.includes('ccis') ) {
     columns.push(`CASE WHEN count(rgrcc.cci) = 0
     THEN json_array()
-    ELSE CAST(CONCAT('[', GROUP_CONCAT(distinct json_object('cci', rgrcc.cci,'apAcronym',cci.apAcronym,'definition',cci.definition)), ']') as json)
+    ELSE CAST(CONCAT('[', GROUP_CONCAT(distinct json_object('cci', rgrcc.cci,'apAcronym',cci.apAcronym,'definition',cci.definition,'control',crm.parentControl)), ']') as json)
     END as ccis`)
     joins.push(
       'left join rev_group_rule_cci_map rgrcc using (rgrId)',
-      'inner join cci using (cci)'
+      'inner join cci using (cci)',
+      'inner join cci_reference_map crm on cci.cci = crm.cci'
     )
   }
 
@@ -488,7 +489,6 @@ exports.insertManualBenchmark = async function (b, clobber, svcStatus = {}) {
     const {ddl, dml} = queriesFromBenchmarkData(b) // defined below
 
     connection = await dbUtils.pool.getConnection()
-    connection.config.namedPlaceholders = true
 
     // check if this revision exists
     const [revision] = await connection.query('select revId from revision where `benchmarkId` = ? and `version` = ? and `release` = ?', [
@@ -551,7 +551,7 @@ exports.insertManualBenchmark = async function (b, clobber, svcStatus = {}) {
           ;[result] = await connection.query(dml[query].sql, [dml[query].binds])
         }
         else {
-          ;[result] = await connection.query(dml[query].sql, dml[query].binds)
+          ;[result] = await connection.query({sql: dml[query].sql, namedPlaceholders: true}, dml[query].binds)
         }
         hrend = process.hrtime(hrstart)
         stats[query] = `${result.affectedRows} in ${hrend[0]}s  ${hrend[1] / 1000000}ms`
@@ -936,16 +936,15 @@ exports.deleteRevisionByString = async function(benchmarkId, revisionStr, svcSta
     }
 
     connection = await dbUtils.pool.getConnection()
-    connection.config.namedPlaceholders = true
     
     async function transaction () {
       await connection.query('START TRANSACTION')
 
       // note if this is the current revision
-      const [crRows] = await connection.query('SELECT * FROM current_rev WHERE benchmarkId = :benchmarkId and `version` = :version and `release` = :release', binds)
+      const [crRows] = await connection.query({sql: 'SELECT * FROM current_rev WHERE benchmarkId = :benchmarkId and `version` = :version and `release` = :release', namedPlaceholders: true}, binds)
       const wasCurrentRev = !!crRows.length
       // note if this revision is used to calculate stats
-      const [drRows] = await connection.query('SELECT collectionId FROM default_rev WHERE benchmarkId = :benchmarkId and revId = :revId', binds)
+      const [drRows] = await connection.query({sql: 'SELECT collectionId FROM default_rev WHERE benchmarkId = :benchmarkId and revId = :revId', namedPlaceholders: true}, binds)
       const wasDefaultRev = !!drRows.length
 
       // re-materialize current_rev if we're deleting the current revision
@@ -954,7 +953,7 @@ exports.deleteRevisionByString = async function(benchmarkId, revisionStr, svcSta
       }
   
       for (const sql of dmls) {
-       await connection.query(sql, binds)
+       await connection.query({sql, namedPlaceholders: true}, binds)
       }
 
       // re-calculate review statistics and repopulate default_rev from view if we've affected default_rev
@@ -1015,12 +1014,11 @@ exports.deleteStigById = async function(benchmarkId, userObject, svcStatus = {})
     }
 
     connection = await dbUtils.pool.getConnection()
-    connection.config.namedPlaceholders = true
     async function transaction () {
       await connection.query('START TRANSACTION')
 
       for (const sql of dmls) {
-        await connection.query(sql, binds)
+        await connection.query({sql, namedPlaceholders: true}, binds)
       }
    
       await dbUtils.updateStatsAssetStig( connection, {benchmarkId})

@@ -1,25 +1,22 @@
 <script setup>
 import Column from 'primevue/column'
 import shieldGreenCheck from '../../assets/shield-green-check.svg'
+import HighlightText from '../common/HighlightText.vue'
+import RowLinkIcon from '../common/RowLinkIcon.vue'
 
-const props = defineProps({
+defineProps({
   field: String,
   header: String,
-  showShield: {
-    type: Boolean,
-    default: false,
+  searchTerm: {
+    type: String,
+    default: '',
   },
-  onShieldClick: {
+  // (row) => route location for the shield link, or null for no link
+  shieldTo: {
     type: Function,
     default: null,
   },
 })
-
-function handleShieldClick(rowData) {
-  if (props.showShield && props.onShieldClick) {
-    props.onShieldClick(rowData)
-  }
-}
 </script>
 
 <template>
@@ -27,56 +24,16 @@ function handleShieldClick(rowData) {
     <template #body="slotProps">
       <div class="sm-grid-cell-with-toolbar">
         <div class="sm-info">
-          {{ slotProps.data.benchmarkId }}
+          <HighlightText :text="slotProps.data.benchmarkId" :term="searchTerm" />
         </div>
-        <button
-          v-if="showShield"
-          type="button"
-          class="shield-action"
+        <RowLinkIcon
+          v-if="shieldTo"
+          :to="shieldTo(slotProps.data)"
+          :icon="shieldGreenCheck"
           title="Open Benchmark Review"
-          @click.stop="handleShieldClick(slotProps.data)"
-        >
-          <img :src="shieldGreenCheck" width="14" height="14" alt="Review">
-        </button>
+          alt="Review"
+        />
       </div>
     </template>
   </Column>
 </template>
-
-<style scoped>
-.sm-grid-cell-with-toolbar {
-  display: flex;
-  align-items: center;
-}
-
-.sm-info {
-  flex: 1;
-  overflow: hidden;
-  text-overflow: ellipsis;
-  white-space: nowrap;
-}
-
-.shield-action {
-  width: 24px;
-  height: 24px;
-  display: flex;
-  align-items: center;
-  justify-content: center;
-  background: transparent;
-  border: none;
-  border-radius: 4px;
-  cursor: pointer;
-  opacity: 0.5;
-  transition: opacity 0.15s, transform 0.15s, background-color 0.15s;
-}
-
-.shield-action:hover {
-  opacity: 1;
-  transform: scale(1.2);
-  background-color: var(--color-button-hover-bg);
-}
-
-.shield-action img {
-  pointer-events: none;
-}
-</style>

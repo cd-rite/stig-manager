@@ -1,6 +1,6 @@
 <script setup>
 import Button from 'primevue/button'
-import { ref } from 'vue'
+import { ref, watch } from 'vue'
 import ImportResultsModal from '../../ImportWizard/components/ImportResultsModal.vue'
 
 const props = defineProps({
@@ -16,10 +16,16 @@ const showImportModal = ref(false)
 
 const buttonPt = {
   root: {
-    style: 'color: var(--color-text-primary); border-color: var(--color-border-default); width: 100%; margin-top: 5px',
+    style: 'color: var(--color-text-primary); border-color: var(--color-border-default); width: 100%',
     class: 'import-button',
   },
 }
+
+// The modal is keyed on the Collection below, so a change replaces the instance.
+// Close it first so the new instance does not mount already open.
+watch(() => props.collectionId, () => {
+  showImportModal.value = false
+})
 
 function onImported() {
   emit('imported')
@@ -35,21 +41,19 @@ function onImported() {
     </div>
 
     <div class="content">
-      <p class="hint">
-        Bulk import CKL, CKLB, or SCAP results into this collection. Note: This will not create new assets or update STIG assignments.
-      </p>
-
-      <div class="actions">
-        <Button
-          label="Import CKL(B) or SCAP..."
-          icon="pi pi-upload"
-          :pt="buttonPt"
-          @click="showImportModal = true"
-        />
-      </div>
+      <Button
+        v-tooltip.bottom="'Bulk import CKL, CKLB, or SCAP results. Does not create Assets or change STIG assignments.'"
+        label="Import CKL(B) or SCAP..."
+        icon="pi pi-upload"
+        :pt="buttonPt"
+        @click="showImportModal = true"
+      />
     </div>
 
+    <!-- Keyed so a Collection change discards the wizard session (files parsed
+         against the previous Collection) and backgrounds a running import. -->
     <ImportResultsModal
+      :key="props.collectionId"
       v-model:visible="showImportModal"
       :collection-id="String(props.collectionId)"
       :create-objects="false"
@@ -67,24 +71,7 @@ function onImported() {
 }
 
 .metric-header {
-  margin-bottom: 15px;
-}
-
-.content {
-  display: flex;
-  flex-direction: column;
-  gap: 8px;
-}
-
-.hint {
-  margin: 0;
-  color: var(--color-text-dim);
-  font-size: 0.95rem;
-  line-height: 1.35;
-}
-
-.actions {
-  margin-top: 5px;
+  margin-bottom: 4px;
 }
 
 .import-button:hover,

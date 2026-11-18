@@ -483,7 +483,6 @@ from
   let connection
   try {
     connection = await dbUtils.pool.getConnection()
-    connection.config.namedPlaceholders = false
 
     const sqlVariables = `set @collectionId = ?, @userId = ?, @review = ?`
     await connection.query(sqlVariables, [parseInt(collectionId), parseInt(userId), JSON.stringify(source.review)])
@@ -788,6 +787,16 @@ exports.getReviews = async function ({projections = [], filter = {}, grant}) {
   if (filter.benchmarkId) {
       predicates.statements.push(`revision.benchmarkId = ?`)
       predicates.binds.push(filter.benchmarkId)
+  }
+  if (filter.labelIds || filter.labelNames || filter.labelMatch) {
+    const labelFilter = dbUtils.sqlLabelAssetIds({
+      collectionId: filter.collectionId,
+      labelIds: filter.labelIds,
+      labelNames: filter.labelNames,
+      labelMatch: filter.labelMatch
+    })
+    predicates.statements.push(labelFilter.statement)
+    predicates.binds.push(...labelFilter.binds)
   }
   if ( filter.metadata ) {
     for (const pair of filter.metadata) {

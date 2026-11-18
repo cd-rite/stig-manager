@@ -2,6 +2,7 @@
 import { computed } from 'vue'
 
 const props = defineProps({
+  // Earlier revisions only (see earlierRevisions in shared/lib/stigRevisions.js)
   revisions: {
     type: Array,
     default: () => [],
@@ -12,7 +13,7 @@ const props = defineProps({
   },
 })
 
-const earlier = computed(() => (props.revisions ?? []).slice(1))
+const earlier = computed(() => props.revisions ?? [])
 const shown = computed(() => earlier.value.slice(0, props.max))
 const overflow = computed(() => Math.max(0, earlier.value.length - shown.value.length))
 const overflowTitle = computed(() => earlier.value.slice(props.max).join(', '))
@@ -47,14 +48,13 @@ const overflowTitle = computed(() => earlier.value.slice(props.max).join(', '))
   background-color: var(--color-background-darkest);
   border: 1px solid var(--color-border-default);
   color: var(--color-text-dim);
-  font-family: monospace;
-  font-size: 1.1rem;
+  font-family: var(--font-mono);
+  font-size: var(--text-lg);
   line-height: 1.4;
 }
 
 .earlier-revisions__pill--more {
   background-color: transparent;
-  font-weight: 600;
   cursor: help;
 }
 

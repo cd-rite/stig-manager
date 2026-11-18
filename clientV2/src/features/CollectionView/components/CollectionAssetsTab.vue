@@ -1,20 +1,20 @@
 <script setup>
 import Splitter from 'primevue/splitter'
 import SplitterPanel from 'primevue/splitterpanel'
-import { ref, watch } from 'vue'
-import { useRouter } from 'vue-router'
+import { computed, watch } from 'vue'
 import MetricsSummaryGrid from '../../../components/common/MetricsSummaryGrid.vue'
+import { fetchCollectionAssetSummary } from '../../../shared/api/collectionsApi.js'
 import { useAsyncState } from '../../../shared/composables/useAsyncState.js'
+import { useQuerySelection } from '../../../shared/composables/useQuerySelection.js'
 import { buildLabelFilterParams } from '../../../shared/lib/labelFilters.js'
 import { fetchCollectionAssetStigs } from '../api/collectionApi.js'
-import { fetchCollectionAssetSummary } from '../../../shared/api/collectionsApi.js'
 
 const props = defineProps({
   collectionId: {
     type: [String, Number],
     required: true,
   },
-  selectedLabelIds: {
+  selectedLabelNames: {
     type: Array,
     default: () => [],
   },
@@ -22,42 +22,51 @@ const props = defineProps({
     type: Number,
     default: 0,
   },
+  // Gated by CollectionView.collectionReady
+  ready: {
+    type: Boolean,
+    default: true,
+  },
 })
-
-const router = useRouter()
 
 // Queries
 const fetchAssets = () => {
   return fetchCollectionAssetSummary(
     props.collectionId,
-    buildLabelFilterParams(props.selectedLabelIds),
+    buildLabelFilterParams(props.selectedLabelNames),
   )
 }
 
-const { state: assets, isLoading: assetsLoading, error: assetsError, execute: loadAssets } = useAsyncState(
+const { state: assets, isLoading: assetsLoading, execute: loadAssets } = useAsyncState(
   fetchAssets,
   { initialState: [], immediate: false },
 )
 
-const selectedAssetId = ref(null)
+const selectedAssetId = useQuerySelection('asset')
+const selectedAssetName = computed(() => assets.value?.find(a => a.assetId === selectedAssetId.value)?.name ?? '')
 
-const { state: selectedAssetStigs, isLoading: selectedAssetStigsLoading, error: selectedAssetStigsError, execute: loadSelectedAssetStigs } = useAsyncState(
+const { state: selectedAssetStigs, isLoading: selectedAssetStigsLoading, execute: loadSelectedAssetStigs } = useAsyncState(
   () => fetchCollectionAssetStigs(props.collectionId, selectedAssetId.value),
   { initialState: [], immediate: false },
 )
 
 // Initial Load
-watch([() => props.collectionId, () => props.selectedLabelIds, () => props.refreshKey], () => {
+watch([() => props.ready, () => props.collectionId, () => props.selectedLabelNames, () => props.refreshKey], () => {
+  if (!props.ready) {
+    return
+  }
   loadAssets()
-  selectedAssetId.value = null
 }, { immediate: true, deep: true })
 
-// Auto-select first asset
+// Keep the selected asset (clicked or from the URL) while it is still listed, else select the first
 watch(assets, (newAssets) => {
-  if (newAssets?.length > 0 && selectedAssetId.value === null) {
-    selectedAssetId.value = newAssets[0].assetId
+  if (newAssets?.some(a => a.assetId === selectedAssetId.value)) {
+    loadSelectedAssetStigs()
   }
-}, { immediate: true })
+  else {
+    selectedAssetId.value = newAssets?.[0]?.assetId ?? null
+  }
+})
 
 // Load STIGs when asset selection changes
 watch(selectedAssetId, (newVal) => {
@@ -73,8 +82,11 @@ function handleAssetSelect(assetId) {
   selectedAssetId.value = assetId
 }
 
-function handleShieldClick(rowData) {
-  router.push({
+function assetReviewTo(rowData) {
+  if (!selectedAssetId.value) {
+    return null
+  }
+  return {
     name: 'collection-asset-review',
     params: {
       collectionId: props.collectionId,
@@ -82,7 +94,8 @@ function handleShieldClick(rowData) {
       benchmarkId: rowData.benchmarkId,
       revisionStr: rowData.revisionStr,
     },
-  })
+    query: buildLabelFilterParams(props.selectedLabelNames),
+  }
 }
 </script>
 
@@ -103,7 +116,6 @@ function handleShieldClick(rowData) {
               :api-metrics-summary="assets"
               agg-type="asset"
               :is-loading="assetsLoading"
-              :error-message="assetsError?.message || assetsError"
               :selected-key="selectedAssetId"
               selectable
               data-key="assetId"
@@ -116,24 +128,17 @@ function handleShieldClick(rowData) {
 
       <SplitterPanel :size="50" :min-size="15">
         <div class="panel-content">
-          <div class="panel-header">
-            <h3>Checklists</h3>
-            <span v-if="selectedAssetId" class="badge">Asset {{ selectedAssetId }}</span>
-          </div>
           <div class="grid-container">
-            <div v-if="selectedAssetStigsError" class="error-state">
-              {{ selectedAssetStigsError?.message || selectedAssetStigsError }}
-            </div>
             <MetricsSummaryGrid
-              v-else
+              title="Checklists"
+              :badge="selectedAssetName"
               :api-metrics-summary="selectedAssetStigs"
               agg-type="unagg"
               :is-loading="selectedAssetStigsLoading"
               :empty-message="selectedAssetId ? 'No checklists found for this asset.' : 'Select an asset to view its checklists.'"
               parent-agg-type="asset"
-              show-shield
+              :shield-to="assetReviewTo"
               @refresh="loadSelectedAssetStigs"
-              @shield-click="handleShieldClick"
             />
           </div>
         </div>

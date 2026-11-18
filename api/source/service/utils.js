@@ -9,7 +9,7 @@ const semverGte = require('semver/functions/gte')
 const semverCoerce = require('semver/functions/coerce')
 const Importer = require('./migrations/lib/mysql-import.js')
 const state = require('../utils/state')
-const minMySqlVersion = '8.0.24'
+const minMySqlVersion = '8.4.0'
 const testedMySqlSeries = '8.4'
 let _this = this
 let initAttempt = 0
@@ -55,28 +55,6 @@ async function getTableCount () {
  */
 function isMinVersion(version) {
   return semverGte(semverCoerce(version), semverCoerce(minMySqlVersion))
-}
-
-/**
- * Checks if the provided MySQL version is from a release series tested with STIG Manager.
- * @param {string} version - The MySQL version to check.
- * @returns {boolean} True if the version is from a tested series, false otherwise.
- */
-function isTestedSeries(version) {
-  return semverGte(semverCoerce(version), semverCoerce(testedMySqlSeries))
-}
-
-/**
- * Logs a warning if the provided MySQL version is not from a tested release series.
- * @param {string} version - The MySQL version.
- */
-function warnUntestedVersion(version) {
-  if (!isTestedSeries(version)) {
-    logger.writeWarn('mysql', 'version', {
-      version,
-      message: `MySQL release ${version} is not tested with STIG Manager and support will be removed in a future release. Update to the latest MySQL ${testedMySqlSeries}.x release.`
-    })
-  }
 }
 
 /**
@@ -249,7 +227,6 @@ async function poolMonitorRetryFn () {
       connection.connection.destroy()
       throw new Error(`MySQL release ${version} is too old. Update to the latest MySQL ${testedMySqlSeries}.x release.`)
     }
-    warnUntestedVersion(version)
     await setupSchema()
     logger.writeInfo('mysql', 'restore', { success: true, version, message: 'pool connection restored' })
   }
@@ -328,7 +305,6 @@ module.exports.initializeDatabase = async function () {
       throw new Error('MySQL release is too old.')
     }
     logger.writeInfo('mysql', 'preflight', {success: true, version })
-    warnUntestedVersion(version)
 
     // Patch the pool to emit a 'remove' event when a connection is removed
     patchRemoveConnection(_this.pool)
@@ -565,6 +541,50 @@ module.exports.uuidToSqlString  = function (uuid) {
       return `UUID_TO_BIN(${mysql.escape(uuid)},1)`
     }
   }
+}
+
+// Builds the OR'd clause matching Assets by label name, label uuid, or absence of labels.
+// Returns the clause and its binds so callers can place it wherever their query requires.
+module.exports.genLabelPredicates = function ({labelNames, labelIds, labelMatch, collectionLabelTableAlias = 'cl'}) {
+  const clauses = []
+  const binds = []
+
+  // an empty array would render as IN (), which is a syntax error, so require a member
+  if (labelNames?.length) {
+    clauses.push(`${collectionLabelTableAlias}.name IN ?`)
+    binds.push([labelNames])
+  }
+  if (labelIds?.length) {
+    const uuidBinds = labelIds.map( uuid => module.exports.uuidToSqlString(uuid))
+    clauses.push(`${collectionLabelTableAlias}.uuid IN ?`)
+    binds.push([uuidBinds])
+  }
+  if (labelMatch === 'null') {
+    clauses.push(`${collectionLabelTableAlias}.uuid IS NULL`)
+  }
+  const statement = clauses.length ? `(${clauses.join(' OR ')})` : ''
+  return {statement, binds}
+}
+
+// Restricts Assets to those carrying the requested labels, as a subquery on assetId. Confining the
+// collection_label joins here keeps Assets with several labels from multiplying rows in the caller's
+// FROM, which would otherwise inflate aggregates that are not guarded by distinct.
+module.exports.sqlLabelAssetIds = function ({collectionId, labelNames, labelIds, labelMatch, assetTableAlias = 'a'}) {
+  const {statement, binds} = module.exports.genLabelPredicates({
+    labelNames,
+    labelIds,
+    labelMatch,
+    collectionLabelTableAlias: 'clPred'
+  })
+  // nothing to match on, so impose no restriction rather than emit an empty IN ()
+  if (!statement) return {statement: 'true', binds: []}
+  // returned unformatted: escaped label values can contain characters the formatter
+  // would treat as placeholders, so the query must be formatted exactly once
+  const sql = `select distinct assetId from enabled_asset
+    left join collection_label_asset_map using (assetId)
+    left join collection_label clPred using (clId)
+    where enabled_asset.collectionId = ? and ${statement}`
+  return {statement: `${assetTableAlias}.assetId IN (${sql})`, binds: [collectionId, ...binds]}
 }
 
 module.exports.makeQueryString = function ({ctes = [], hints= [], columns, joins, predicates, groupBy, orderBy, format = false}) {

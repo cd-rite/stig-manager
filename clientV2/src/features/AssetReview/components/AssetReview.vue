@@ -1,20 +1,22 @@
 <script setup>
 import Splitter from 'primevue/splitter'
 import SplitterPanel from 'primevue/splitterpanel'
-import { computed, watch } from 'vue'
-import { useRoute, useRouter } from 'vue-router'
+import { computed, ref, watch } from 'vue'
+import { onBeforeRouteLeave, onBeforeRouteUpdate, useRoute, useRouter } from 'vue-router'
 import RuleInfo from '../../../components/common/RuleInfo.vue'
+import { notFoundLocation } from '../../../router/notFound.js'
 import { getHttpStatus } from '../../../shared/api/apiClient.js'
 import { useAsyncState } from '../../../shared/composables/useAsyncState.js'
 import { useCurrentUser } from '../../../shared/composables/useCurrentUser.js'
-import { useDebouncedRef } from '../../../shared/composables/useDebouncedRef.js'
+import { useQuerySelection } from '../../../shared/composables/useQuerySelection.js'
+import { useRecentViews, useTrackRecentView } from '../../../shared/composables/useRecentViews.js'
+import { useStigRevisions } from '../../../shared/composables/useStigRevisions.js'
+import { useTours } from '../../../shared/composables/useTours.js'
 import { getRevisionInfo } from '../../../shared/lib/checklistUtils.js'
 import { defaultFieldSettings } from '../../../shared/lib/reviewFormUtils.js'
-import { useRecentViews } from '../../NavRail/composables/useRecentViews.js'
 import {
   fetchAsset,
   fetchCollection,
-  fetchStigRevisions,
 } from '../api/assetReviewApi.js'
 import { useChecklistData } from '../composables/useChecklistData.js'
 import { useRuleDetail } from '../composables/useRuleDetail.js'
@@ -22,8 +24,9 @@ import AssetChecklistGrid from './AssetChecklistGrid.vue'
 
 const route = useRoute()
 const router = useRouter()
-const { addView, removeView } = useRecentViews()
 const { getCollectionRoleId } = useCurrentUser()
+const { forget } = useRecentViews()
+const { offerTourWhen } = useTours()
 
 const collectionId = computed(() => route.params.collectionId)
 const assetId = computed(() => route.params.assetId)
@@ -33,12 +36,15 @@ const revisionStr = computed(() => route.params.revisionStr)
 // Fatal route-level error handler.
 // Only used for fetchAsset and fetchCollection — the two resources that define
 // whether this page is accessible at all. Any error on these → redirect.
+function redirectToNotFound() {
+  router.replace(notFoundLocation(route))
+}
+
+const isBadUrlError = err => [400, 403, 404].includes(getHttpStatus(err))
+
 function handleRouteError(err) {
-  const status = getHttpStatus(err)
-  const isPrivilegeError = err.body?.error === 'User has insufficient privilege to complete this request.'
-  if (status === 404 || status === 403 || status === 400 || isPrivilegeError) {
-    removeView(key => key.includes(`:${collectionId.value}:${assetId.value}`))
-    router.push({ name: 'not-found', params: { pathMatch: route.path.substring(1).split('/') } })
+  if (isBadUrlError(err)) {
+    redirectToNotFound()
   }
 }
 
@@ -54,9 +60,18 @@ const { state: collection, execute: loadCollection } = useAsyncState(
 
 watch(assetId, () => {
   if (assetId.value) {
+    // Clear first so the header does not show the previous asset while this one loads
+    asset.value = null
     loadAsset()
   }
 }, { immediate: true })
+
+// The URL's collection drives settings, role and save targets, so an asset from another collection is a bad URL
+watch([asset, collectionId], ([a, cId]) => {
+  if (a && String(a.collection?.collectionId) !== String(cId)) {
+    redirectToNotFound()
+  }
+})
 
 watch(collectionId, () => {
   if (collectionId.value) {
@@ -75,12 +90,9 @@ const canAccept = computed(() =>
   statusSettings.value.canAccept && roleId.value >= statusSettings.value.minAcceptGrant,
 )
 
-const { state: stigRevisions, execute: loadStigRevisions } = useAsyncState(
-  () => fetchStigRevisions(benchmarkId.value),
-  { immediate: false, initialState: [] },
-)
+const { revisions: stigRevisions } = useStigRevisions({ benchmarkId, revisionStr, onUnknown: redirectToNotFound })
 
-const revisionInfo = computed(() => getRevisionInfo(revisionStr.value, stigRevisions.value))
+const revisionInfo = computed(() => getRevisionInfo(revisionStr.value, stigRevisions.value, collectionId.value))
 
 const {
   accessMode,
@@ -100,79 +112,39 @@ const {
   isRuleLoading,
   ruleContentError,
   selectRule,
-  clearSelectedRule,
-} = useRuleDetail({ ruleLookupMap, collectionId, assetId, benchmarkId, revisionStr })
+  // Kept in ?ruleId (like Collection Review), so Back, reload, links and the Findings shield select the rule;
+  // the grid replaces a stale one with its first rule once the checklist loads
+} = useRuleDetail({ ruleLookupMap, collectionId, assetId, benchmarkId, revisionStr, selectedRuleId: useQuerySelection('ruleId') })
 
-// If the route arrives with ?ruleId=… (e.g. from the Findings shield button),
-// pre-select that rule once the checklist's lookup map has populated.
-// AssetChecklistGridTable handles the scroll itself by watching its own
-// gridData, which avoids a mount-order race when the asset fetch lags the
-// checklist fetch. `map.has(...)` guards stale links pointing at rules
-// outside the loaded benchmark/revision.
-watch(ruleLookupMap, (map) => {
-  const queryRuleId = route.query.ruleId
-  if (!queryRuleId || !map) {
-    return
-  }
-  if (map.has(queryRuleId)) {
-    selectRule(queryRuleId)
-  }
-})
-
-// Mirror the active rule into ?ruleId so the URL stays shareable as the user
-// clicks through rules. router.replace avoids cluttering history; vue-router
-// no-ops when the next query equals the current one, so the watcher set above
-// (which echoes the URL → selectedRuleId) doesn't bounce.
-watch(selectedRuleId, (ruleId) => {
-  const next = { ...route.query }
-  if (ruleId) {
-    if (next.ruleId === ruleId) {
-      return
-    }
-    next.ruleId = ruleId
-  }
-  else {
-    if (next.ruleId === undefined) {
-      return
-    }
-    delete next.ruleId
-  }
-  router.replace({ query: next })
-})
-
-watch([benchmarkId, revisionStr], () => {
-  clearSelectedRule()
+// assetId is included because the router reuses this component when only the
+// asset changes (Recent views, Back/Forward); without it the grid would keep
+// the previous asset's rows while saves target the new asset.
+watch([assetId, benchmarkId, revisionStr], () => {
+  checklistData.value = []
   if (benchmarkId.value && revisionStr.value) {
-    if (!stigRevisions.value?.length) {
-      loadStigRevisions()
-    }
     loadChecklist()
   }
 }, { immediate: true })
 
-watch(
-  [asset, () => route.params.benchmarkId, () => route.params.revisionStr],
-  ([a]) => {
-    if (a?.name && route.params.benchmarkId) {
-      addView({
-        key: `review:${collectionId.value}:${assetId.value}:${route.params.benchmarkId}`,
-        url: route.fullPath,
-        label: `${a.name} / ${route.params.benchmarkId}`,
-        type: 'asset-review',
-      })
-    }
-  },
-)
-
-// If the checklist fetch fails (e.g. bad benchmarkId/revisionStr), remove the
-// recent view entry so the nav rail doesn't pin a broken route.
+// A checklist the asset lacks (e.g. STIG unassigned) shows inline, so its shortcut leaves Recent here
 watch(checklistError, (err) => {
-  if (err) {
-    removeView(key => key.includes(`:${collectionId.value}:${assetId.value}`))
+  if (err && isBadUrlError(err)) {
+    forget({ type: 'asset-review', collectionId: collectionId.value, assetId: assetId.value, benchmarkId: benchmarkId.value })
   }
 })
 
-function onReviewSaved(review) {
+useTrackRecentView(() => asset.value?.name && !checklistError.value && {
+  type: 'asset-review',
+  collectionId: collectionId.value,
+  assetId: assetId.value,
+  benchmarkId: benchmarkId.value,
+  label: `${asset.value.name} / ${benchmarkId.value}`,
+})
+
+// The tour points at the checklist and Rule panels, so it waits for them.
+offerTourWhen('assetReview', () => Boolean(asset.value && gridData.value?.length))
+
+function mergeReview(review) {
   upsertReview(review.ruleId, review)
 }
 
@@ -180,18 +152,22 @@ function onGridRefresh() {
   loadChecklist()
 }
 
-const searchFilter = useDebouncedRef('', 220)
+const checklistGrid = ref(null)
+
+onBeforeRouteLeave(() => !checklistGrid.value?.blockIfUnsaved())
+
+// The router reuses this view across assets, and each rule click rewrites
+// ?ruleId, so only a change of path can be leaving the open review.
+onBeforeRouteUpdate((to, from) => to.path === from.path || !checklistGrid.value?.blockIfUnsaved())
 </script>
 
 <template>
   <div class="asset-review">
-    <div v-if="isLoading" class="asset-review__loading">
-      Loading asset details...
-    </div>
-    <div v-else-if="error" class="asset-review__error">
+    <div v-if="error" class="asset-review__error">
       {{ error || 'Error loading asset' }}
     </div>
-    <div v-else-if="asset" class="asset-review__content">
+    <!-- Keep the grid mounted while the asset loads; child components tolerate a null asset -->
+    <div v-else-if="asset || isLoading" class="asset-review__content">
       <div v-if="checklistError" class="asset-review__checklist-error">
         <i class="pi pi-exclamation-triangle" />
         <span>Could not load checklist: {{ checklistError.message || 'Unknown error' }}</span>
@@ -210,7 +186,8 @@ const searchFilter = useDebouncedRef('', 220)
       >
         <SplitterPanel :size="75" :min-size="40">
           <AssetChecklistGrid
-            :search-filter="searchFilter"
+            ref="checklistGrid"
+            data-tour="asset-review-checklist"
             :grid-data="gridData"
             :is-checklist-loading="isChecklistLoading"
             :selected-rule-id="selectedRuleId"
@@ -223,13 +200,14 @@ const searchFilter = useDebouncedRef('', 220)
             :can-accept="canAccept"
             :collection-id="collectionId"
             :asset-id="assetId"
-            @update:search-filter="searchFilter = $event"
-            @review-saved="onReviewSaved"
+            @review-saved="mergeReview"
+            @review-loaded="mergeReview"
             @refresh="onGridRefresh"
           />
         </SplitterPanel>
         <SplitterPanel :size="25" :min-size="20">
           <RuleInfo
+            data-tour="asset-review-rule"
             :rule-content="ruleContent"
             :is-loading="isRuleLoading"
             :rule-content-error="ruleContentError"
@@ -261,7 +239,6 @@ const searchFilter = useDebouncedRef('', 220)
   flex-direction: column;
 }
 
-.asset-review__loading,
 .asset-review__error,
 .asset-review__empty {
   padding: 2rem;
@@ -281,12 +258,12 @@ const searchFilter = useDebouncedRef('', 220)
   background-color: color-mix(in srgb, var(--color-text-error, #e74c3c) 12%, var(--color-background-dark));
   border-bottom: 1px solid color-mix(in srgb, var(--color-text-error, #e74c3c) 40%, transparent);
   color: var(--color-text-error, #e74c3c);
-  font-size: 1rem;
+  font-size: var(--text-md);
   flex-shrink: 0;
 }
 
 .asset-review__checklist-error .pi {
-  font-size: 1.1rem;
+  font-size: var(--text-lg);
   flex-shrink: 0;
 }
 
@@ -298,7 +275,7 @@ const searchFilter = useDebouncedRef('', 220)
   border-radius: 4px;
   padding: 0.15rem 0.6rem;
   cursor: pointer;
-  font-size: 1rem;
+  font-size: var(--text-md);
   flex-shrink: 0;
   opacity: 0.85;
   transition: opacity 0.15s;

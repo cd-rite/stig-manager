@@ -8,7 +8,8 @@ import { computed, ref, watch } from 'vue'
 import LabelChip from '../../../../components/common/Label.vue'
 import { useGlobalError } from '../../../../shared/composables/useGlobalError.js'
 import { normalizeColor } from '../../../../shared/lib/colorUtils.js'
-import { primaryBtnPt, secondaryBtnPt } from '../../../../shared/lib/dialogPt.js'
+import { frameDialogScrollPt, primaryBtnPt, secondaryBtnPt } from '../../../../shared/lib/dialogPt.js'
+import { LABEL_NAME_MAX_LENGTH } from '../../../../shared/lib/labelFilters.js'
 import { createCollectionLabel, patchCollectionLabel } from '../../api/labelManageApi.js'
 import { DEFAULT_LABEL_COLOR, LABEL_COLOR_PALETTE, validateLabelName } from './labelPalette.js'
 
@@ -67,8 +68,6 @@ const isValid = computed(() => {
   return validateLabelName(form.value.name, props.labels, props.label?.labelId ?? null) === true
 })
 
-const previewColor = computed(() => normalizeColor(form.value.color, '#cccccc'))
-
 const availablePalette = computed(() => {
   let custom = props.label?.color?.toUpperCase()
   if (custom) {
@@ -118,20 +117,12 @@ async function onSave() {
   }
 }
 
-const dialogPt = {
-  root: { style: 'background: var(--color-background-dark); border: 1px solid var(--color-border-default); border-radius: 8px; color: var(--color-text-primary); display: flex; flex-direction: column; overflow: hidden;' },
-  header: { style: 'background: var(--color-background-dark); padding: 0; border-bottom: 1px solid var(--color-border-default); flex-shrink: 0;' },
-  content: { style: 'background: var(--color-background-dark); padding: 0; flex: 1; min-height: 0; overflow: auto; display: flex; flex-direction: column;' },
-  footer: { style: 'flex-shrink: 0; padding: 0; border: none;' },
-  closeButton: { style: 'color: var(--color-text-dim);' },
-}
-
 const inputTextPt = {
-  root: { style: 'background: var(--color-background-light); color: var(--color-text-primary); border-color: var(--color-border-default); font-size: 1rem; padding: 0.6rem 0.8rem; width: 100%;' },
+  root: { style: 'background: var(--color-background-light); color: var(--color-text-primary); border-color: var(--color-border-default); font-size: var(--text-md); padding: 0.6rem 0.8rem; width: 100%;' },
 }
 
 const textareaPt = {
-  root: { style: 'background: var(--color-background-light); color: var(--color-text-primary); border-color: var(--color-border-default); font-size: 1rem; padding: 0.6rem 0.8rem; width: 100%; resize: none;' },
+  root: { style: 'background: var(--color-background-light); color: var(--color-text-primary); border-color: var(--color-border-default); font-size: var(--text-md); padding: 0.6rem 0.8rem; width: 100%; resize: none;' },
 }
 </script>
 
@@ -140,8 +131,8 @@ const textareaPt = {
     v-model:visible="localVisible"
     modal
     :draggable="false"
-    :style="{ width: '540px', height: '310px', maxWidth: '95vw', maxHeight: '90vh' }"
-    :pt="dialogPt"
+    :style="{ width: '49rem', maxWidth: '95vw', maxHeight: '90vh' }"
+    :pt="frameDialogScrollPt"
   >
     <template #header>
       <div class="modal-header">
@@ -165,7 +156,7 @@ const textareaPt = {
           v-model="form.name"
           :invalid="!!nameError"
           :pt="inputTextPt"
-          maxlength="16"
+          :maxlength="LABEL_NAME_MAX_LENGTH"
           placeholder="Label name"
           @blur="touched = true"
         />
@@ -194,7 +185,7 @@ const textareaPt = {
         <div class="field-header-row">
           <span class="flabel">Color</span>
           <div class="preview-chip-container">
-            <LabelChip :value="form.name || 'Preview'" :color="previewColor" />
+            <LabelChip :value="form.name || 'Preview'" :color="form.color" />
           </div>
         </div>
         <div class="palette-row" style="margin-top: 0.2rem;">
@@ -251,7 +242,7 @@ const textareaPt = {
 }
 
 .modal-header-title {
-  font-size: 1.05rem;
+  font-size: var(--text-xl);
   font-weight: 700;
   color: var(--color-text-bright);
 }
@@ -276,7 +267,7 @@ const textareaPt = {
 }
 
 .flabel {
-  font-size: 0.95rem;
+  font-size: var(--text-md);
   font-weight: 600;
   color: var(--color-text-primary);
 }
@@ -286,12 +277,12 @@ const textareaPt = {
 }
 
 .char-count {
-  font-size: 0.8rem;
+  font-size: var(--text-md);
   color: var(--color-text-dim);
 }
 
 .field-error {
-  font-size: 0.85rem;
+  font-size: var(--text-md);
   line-height: 1.2;
   min-height: 1.2em;
   color: var(--color-text-error);
@@ -305,7 +296,7 @@ const textareaPt = {
 }
 
 .preview-chip-container {
-  width: 150px;
+  width: 13.5rem;
   display: flex;
   justify-content: flex-end;
   align-items: center;
@@ -330,7 +321,7 @@ const textareaPt = {
   align-items: center;
   justify-content: center;
   color: #080808;
-  font-size: 0.8rem;
+  font-size: var(--icon-xs);
   transition: transform 0.1s, box-shadow 0.1s;
 }
 

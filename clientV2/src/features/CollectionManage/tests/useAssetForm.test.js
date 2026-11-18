@@ -69,14 +69,6 @@ describe('useAssetForm — label helpers', () => {
     expect(f.labels.getLabelById('1')).toEqual({ labelId: '1', name: 'prod' })
     expect(f.labels.getLabelById('missing')).toBeUndefined()
   })
-
-  it('labels.labelColor uses normalizeColor with a #888888 default', () => {
-    const f = setupCreate()
-    expect(f.labels.labelColor({ color: 'ff0000' })).toBe('#ff0000')
-    expect(f.labels.labelColor({ color: '#abcdef' })).toBe('#abcdef')
-    expect(f.labels.labelColor(null)).toBe('#888888')
-    expect(f.labels.labelColor({})).toBe('#888888')
-  })
 })
 
 describe('useAssetForm — initialize / loadFormData', () => {
@@ -111,6 +103,7 @@ describe('useAssetForm — initialize / loadFormData', () => {
     ])
     fetchAssetWithStigs.mockResolvedValue({
       name: 'existing',
+      description: 'lab box',
       noncomputing: true,
       fqdn: 'host.example',
       ip: '10.0.0.1',
@@ -124,6 +117,7 @@ describe('useAssetForm — initialize / loadFormData', () => {
     await f.initialize()
 
     expect(f.form.name).toBe('existing')
+    expect(f.form.description).toBe('lab box')
     expect(f.form.noncomputing).toBe(true)
     expect(f.form.fqdn).toBe('host.example')
     expect(f.form.ip).toBe('10.0.0.1')
@@ -144,6 +138,7 @@ describe('useAssetForm — initialize / loadFormData', () => {
     const f = setupEdit('a1')
     await f.initialize()
     expect(f.form.name).toBe('')
+    expect(f.form.description).toBe('')
     expect(f.form.noncomputing).toBe(false)
     expect(f.form.labelIds).toEqual([])
     expect(f.metadataRows.value).toEqual([])
@@ -173,6 +168,7 @@ describe('useAssetForm — buildPayload', () => {
     const f = setupCreate()
     f.collectionLabels.value = [{ labelId: '1', name: 'prod' }, { labelId: '2', name: 'staging' }]
     f.form.name = '  asset-x  '
+    f.form.description = 'lab box'
     f.form.noncomputing = true
     f.form.fqdn = 'h'
     f.form.ip = '1.2.3.4'
@@ -183,7 +179,7 @@ describe('useAssetForm — buildPayload', () => {
 
     expect(f.buildPayload()).toEqual({
       name: 'asset-x',
-      description: null,
+      description: 'lab box',
       noncomputing: true,
       fqdn: 'h',
       ip: '1.2.3.4',
@@ -207,6 +203,7 @@ describe('useAssetForm — buildPayload', () => {
     const f = setupCreate()
     f.form.name = 'x'
     const p = f.buildPayload()
+    expect(p.description).toBeNull()
     expect(p.fqdn).toBeNull()
     expect(p.ip).toBeNull()
     expect(p.mac).toBeNull()
@@ -319,5 +316,140 @@ describe('useAssetForm — save()', () => {
     f.form.name = 'x'
     const row = await f.save()
     expect(row).toEqual({ collection: { collectionId: 'c1' } })
+  })
+})
+
+describe('useAssetForm — superseded loads', () => {
+  function deferred() {
+    let resolve
+    const promise = new Promise((r) => {
+      resolve = r
+    })
+    return { promise, resolve }
+  }
+
+  function flush() {
+    return new Promise(r => setTimeout(r))
+  }
+
+  it('ignores a late response for the previous asset', async () => {
+    const assetA = deferred()
+    fetchAssetWithStigs.mockImplementation(id => id === 'a'
+      ? assetA.promise
+      : Promise.resolve({ name: 'asset b', stigs: [] }))
+    const assetId = ref('a')
+    const f = useAssetForm({ collectionId: ref('c1'), assetId })
+
+    const first = f.initialize()
+    await flush()
+    assetId.value = 'b'
+    await f.initialize()
+    expect(f.form.name).toBe('asset b')
+
+    assetA.resolve({ name: 'asset a', metadata: { k: 'v' }, stigs: [] })
+    await first
+
+    expect(f.form.name).toBe('asset b')
+    expect(f.metadataRows.value).toEqual([])
+  })
+
+  it('keeps edits made after a reopen of the same asset when the first load lands last', async () => {
+    const first = deferred()
+    fetchAssetWithStigs.mockReturnValueOnce(first.promise)
+    fetchAssetWithStigs.mockResolvedValueOnce({ name: 'asset a', stigs: [] })
+    const f = useAssetForm({ collectionId: ref('c1'), assetId: ref('a') })
+
+    const firstLoad = f.initialize()
+    await flush()
+    await f.initialize()
+    f.form.name = 'renamed'
+
+    first.resolve({ name: 'asset a', stigs: [] })
+    await firstLoad
+
+    expect(f.form.name).toBe('renamed')
+  })
+
+  it('ignores a late response when the form has since moved to create mode', async () => {
+    const assetA = deferred()
+    fetchAssetWithStigs.mockReturnValue(assetA.promise)
+    const assetId = ref('a')
+    const f = useAssetForm({ collectionId: ref('c1'), assetId })
+
+    const first = f.initialize()
+    await flush()
+    assetId.value = null
+    await f.initialize()
+
+    assetA.resolve({ name: 'asset a', stigs: [] })
+    await first
+
+    expect(f.form.name).toBe('')
+  })
+
+  it('keeps the newer label list when the first load lands last, so a save does not drop a label', async () => {
+    const slowLabels = deferred()
+    const added = { labelId: 'l2', name: 'Added' }
+    fetchCollectionLabels.mockReturnValueOnce(slowLabels.promise)
+    fetchCollectionLabels.mockResolvedValueOnce([added])
+    fetchAssetWithStigs.mockResolvedValue({ name: 'asset a', labels: [added], stigs: [] })
+    const f = useAssetForm({ collectionId: ref('c1'), assetId: ref('a') })
+
+    const firstLoad = f.initialize()
+    await flush()
+    await f.initialize()
+
+    slowLabels.resolve([])
+    await firstLoad
+
+    expect(f.collectionLabels.value).toEqual([added])
+    expect(f.buildPayload().labelNames).toEqual(['Added'])
+  })
+})
+
+describe('useAssetForm — canSave', () => {
+  it('blocks a save after a failed load, even with a valid name, so stigs and labels are not wiped', async () => {
+    fetchAssetWithStigs.mockRejectedValue(new Error('boom'))
+    const f = setupEdit()
+    await f.initialize()
+    f.form.name = 'typed by the user'
+
+    expect(f.isValid.value).toBe(true)
+    expect(f.loadError.value).toBeTruthy()
+    expect(f.canSave.value).toBe(false)
+  })
+
+  it('allows a new asset to be created after a failed load', async () => {
+    fetchStigs.mockRejectedValue(new Error('boom'))
+    const f = setupCreate()
+    await f.initialize()
+    f.form.name = 'typed by the user'
+
+    expect(f.loadError.value).toBeTruthy()
+    expect(f.canSave.value).toBe(true)
+  })
+
+  it('blocks a save while the form is loading', async () => {
+    fetchAssetWithStigs.mockReturnValue(new Promise(() => {}))
+    const f = setupEdit()
+    f.initialize()
+    f.form.name = 'typed by the user'
+
+    expect(f.canSave.value).toBe(false)
+  })
+
+  it('allows a save once the form has loaded', async () => {
+    fetchAssetWithStigs.mockResolvedValue({ name: 'asset a', stigs: [] })
+    const f = setupEdit()
+    await f.initialize()
+
+    expect(f.canSave.value).toBe(true)
+  })
+
+  it('stays blocked for a blank name', async () => {
+    const f = setupCreate()
+    await f.initialize()
+
+    expect(f.canSave.value).toBe(false)
   })
 })

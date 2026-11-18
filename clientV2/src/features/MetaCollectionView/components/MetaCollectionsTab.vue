@@ -2,7 +2,6 @@
 import Splitter from 'primevue/splitter'
 import SplitterPanel from 'primevue/splitterpanel'
 import { ref, watch } from 'vue'
-import { useRouter } from 'vue-router'
 import MetricsSummaryGrid from '../../../components/common/MetricsSummaryGrid.vue'
 import { useAsyncState } from '../../../shared/composables/useAsyncState.js'
 import { fetchCollectionChecklistAssets, fetchCollectionStigSummary, fetchMetaMetricsSummaryByCollection } from '../api/metaApi.js'
@@ -13,8 +12,6 @@ const props = defineProps({
     default: () => [],
   },
 })
-
-const router = useRouter()
 
 const fetchCollections = () => {
   return fetchMetaMetricsSummaryByCollection(
@@ -35,7 +32,7 @@ watch(() => props.selectedCollectionIds, () => {
 
 const selectedCollectionId = ref(null)
 
-const { state: stigs, isLoading: stigsLoading, error: stigsError, execute: loadStigs } = useAsyncState(
+const { state: stigs, isLoading: stigsLoading, execute: loadStigs } = useAsyncState(
   () => {
     if (!selectedCollectionId.value) {
       return []
@@ -47,7 +44,7 @@ const { state: stigs, isLoading: stigsLoading, error: stigsError, execute: loadS
 
 const selectedBenchmarkId = ref(null)
 
-const { state: assets, isLoading: assetsLoading, error: assetsError, execute: loadAssets } = useAsyncState(
+const { state: assets, isLoading: assetsLoading, execute: loadAssets } = useAsyncState(
   () => {
     if (!selectedCollectionId.value || !selectedBenchmarkId.value) {
       return []
@@ -84,19 +81,24 @@ function handleStigSelect(benchmarkId) {
   selectedBenchmarkId.value = benchmarkId
 }
 
-function handleStigAction(rowData) {
-  router.push({
+function stigReviewTo(rowData) {
+  if (!selectedCollectionId.value) {
+    return null
+  }
+  return {
     name: 'collection-benchmark-review',
     params: {
       collectionId: selectedCollectionId.value,
       benchmarkId: rowData.benchmarkId,
       revisionStr: rowData.revisionStr,
     },
-  })
+  }
 }
-function handleAssetStigAction(rowData) {
-  console.log(rowData)
-  router.push({
+function assetReviewTo(rowData) {
+  if (!selectedCollectionId.value) {
+    return null
+  }
+  return {
     name: 'collection-asset-review',
     params: {
       collectionId: selectedCollectionId.value,
@@ -104,13 +106,13 @@ function handleAssetStigAction(rowData) {
       benchmarkId: rowData.benchmarkId,
       revisionStr: rowData.revisionStr,
     },
-  })
+  }
 }
-function handleCollectionIconClick(rowData) {
-  router.push({
+function collectionTo(rowData) {
+  return {
     name: 'collection-stigs',
     params: { collectionId: rowData.collectionId },
-  })
+  }
 }
 </script>
 
@@ -133,10 +135,9 @@ function handleCollectionIconClick(rowData) {
               agg-type="collection"
               :is-loading="collectionsLoading"
               selectable
-              show-collection-icon
+              :collection-icon-to="collectionTo"
               :selected-key="selectedCollectionId"
               @row-select="(row) => handleCollectionSelect(row.collectionId)"
-              @collection-icon-click="handleCollectionIconClick"
               @refresh="loadCollections"
             />
           </div>
@@ -145,26 +146,19 @@ function handleCollectionIconClick(rowData) {
 
       <SplitterPanel :size="33" :min-size="10">
         <div class="panel-content">
-          <div class="panel-header">
-            <h3>STIGs</h3>
-          </div>
           <div class="grid-container">
-            <div v-if="stigsError" class="error-state">
-              {{ stigsError?.message || stigsError }}
-            </div>
             <MetricsSummaryGrid
-              v-else
+              title="STIGs"
               :api-metrics-summary="stigs"
               agg-type="stig"
               :is-loading="stigsLoading"
               :empty-message="selectedCollectionId ? 'No STIGs found in the selected collection. Try refresh.' : 'Select a collection to view its STIGs.'"
               selectable
               data-key="benchmarkId"
-              show-shield
+              :shield-to="stigReviewTo"
               :selected-key="selectedBenchmarkId"
               @row-select="(row) => handleStigSelect(row.benchmarkId)"
               @refresh="loadStigs"
-              @shield-click="handleStigAction"
             />
           </div>
         </div>
@@ -172,23 +166,16 @@ function handleCollectionIconClick(rowData) {
 
       <SplitterPanel :size="34" :min-size="10">
         <div class="panel-content">
-          <div class="panel-header">
-            <h3>Assets</h3>
-            <span v-if="selectedBenchmarkId" class="badge">STIG: {{ selectedBenchmarkId }}</span>
-          </div>
           <div class="grid-container">
-            <div v-if="assetsError" class="error-state">
-              {{ assetsError?.message || assetsError }}
-            </div>
             <MetricsSummaryGrid
-              v-else
+              title="Assets"
+              :badge="selectedBenchmarkId"
               :api-metrics-summary="assets"
               agg-type="unagg"
               :is-loading="assetsLoading"
               :empty-message="selectedBenchmarkId ? 'No assets associated with this STIG in the selected collection. Try refresh.' : 'Select a STIG to view its assets.'"
               parent-agg-type="stig"
-              show-shield
-              @shield-click="handleAssetStigAction"
+              :shield-to="assetReviewTo"
               @refresh="loadAssets"
             />
           </div>
