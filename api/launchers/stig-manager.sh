@@ -157,6 +157,19 @@
 # export STIGMAN_CLIENT_EXTRA_SCOPES=
 
 #==============================================================================
+# STIGMAN_CLIENT_HISTORY_BASE
+#
+#  | No default | Turns on HTML5 history (hashless) routing for the new web
+#  client (clientV2). The value is the URL path at which the application is
+#  served: "/" at the origin root, or a path such as "/stigman/". If this
+#  variable is not set, clientV2 uses hash routing. The legacy client does not
+#  use this variable.
+#
+#  Affects: Client
+#==============================================================================
+# export STIGMAN_CLIENT_HISTORY_BASE=
+
+#==============================================================================
 # STIGMAN_CLIENT_ID
 #
 #  | Default: "stig-manager" | The OIDC clientId of the web client
@@ -192,10 +205,12 @@
 #==============================================================================
 # STIGMAN_CLIENT_REAUTH_ACTION
 #
-#  | Default: "popup" | How to prompt for re-authentication when user
+#  | Default: "popup" | *Deprecated, will be removed when the legacy client is
+#  retired.* How the legacy client prompts for re-authentication when user
 #  credentials expire. Available values: "popup", "iframe", "tab", or "reload".
-#  See :ref:`stigman_client_reauth_action` in the Authentication document for
-#  details.
+#  The new client (clientV2) does not use this variable and always prompts
+#  with a popup window. See :ref:`stigman_client_reauth_action` in the
+#  Authentication document for details.
 #
 #  Affects: Client
 #==============================================================================
@@ -204,11 +219,9 @@
 #==============================================================================
 # STIGMAN_CLIENT_RESPONSE_MODE
 #
-#  | Default: "query" | *Deprecated, will be removed in a future release.*
-#  The response_mode the web client should specify when requesting an 
-#  authorization code from the OIDC provider. 
-#  Available values: ``fragment``, ``query``. 
-#  Support for ``fragment`` response mode is deprecated."
+#  | No default | *No longer supported.* This variable is ignored. The web
+#  clients always request the "query" response mode from the OIDC provider. A
+#  warning is logged at startup when the variable is set.
 #
 #  Affects: Client
 #==============================================================================

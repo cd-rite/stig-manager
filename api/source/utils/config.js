@@ -22,9 +22,13 @@ const config = {
     },
     client: {
         clientId: process.env.STIGMAN_CLIENT_ID || "stig-manager",
-        historyBase: process.env.STIGMAN_CLIENT_HISTORY_BASE
-            ? process.env.STIGMAN_CLIENT_HISTORY_BASE.replace(/\/+$/, "") + "/"
-            : "",
+        // A URL path, so it always begins and ends with a slash
+        historyBase: (() => {
+            const val = process.env.STIGMAN_CLIENT_HISTORY_BASE
+            if (!val) return ""
+            const path = val.replace(/^\/+|\/+$/g, "")
+            return path ? `/${path}/` : "/"
+        })(),
         consoleMode: process.env.STIGMAN_CLIENT_CONSOLE_MODE || "production",
         displayAppManagers: process.env.STIGMAN_CLIENT_DISPLAY_APPMANAGERS || "true",
         idleTimeoutUser: (() => {
@@ -44,7 +48,9 @@ const config = {
         next_directory: process.env.STIGMAN_CLIENT_NEXT_DIRECTORY || '../../clientV2/dist',
         extraScopes: process.env.STIGMAN_CLIENT_EXTRA_SCOPES,
         scopePrefix: process.env.STIGMAN_CLIENT_SCOPE_PREFIX,
-        responseMode: process.env.STIGMAN_CLIENT_RESPONSE_MODE || "query",
+        // Always "query". The web clients read the authorization response only from
+        // the query string, so STIGMAN_CLIENT_RESPONSE_MODE is ignored.
+        responseMode: "query",
         reauthAction: process.env.STIGMAN_CLIENT_REAUTH_ACTION || "popup",
         strictPkce: process.env.STIGMAN_CLIENT_STRICT_PKCE !== 'false',
         stateEvents: process.env.STIGMAN_CLIENT_STATE_EVENTS !== 'false',
