@@ -1,0 +1,50 @@
+name: npm audit
+# Audits every committed package-lock.json against the advisory database,
+# whether or not the pull request touches dependencies. Complements the
+# Dependency review workflow, which reports only the vulnerabilities a pull
+# request introduces. Runs on every PR regardless of which paths change,
+# because new advisories affect unchanged lockfiles.
+#
+# The job fails only for a vulnerability in the runtime dependencies of a
+# shipped package (SHIPPED below). Vulnerabilities in dev dependencies and in
+# the test packages produce a warning annotation and do not fail the job.
+# Full audit output is written to the job summary.
+on:
+  workflow_dispatch:
+  pull_request:
+    branches:
+      - main
+
+permissions:
+  contents: read
+
+jobs:
+  npm-audit:
+    name: npm audit
+    runs-on: ubuntu-latest
+    env:
+      SHIPPED: api/source clientV2 client/src/js/modules
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-node@v4
+        with:
+          node-version: lts/*
+      - name: Audit dependencies
+        run: |
+          report() { # level, directory, scope, audit output
+            echo "::$1 title=npm audit::$2 has vulnerable $3 dependencies"
+            printf '### %s (%s)\n\n```\n%s\n```\n\n' "$2" "$3" "$4" >> "$GITHUB_STEP_SUMMARY"
+          }
+          failed=0
+          for lockfile in $(git ls-files '*package-lock.json'); do
+            dir=$(dirname "$lockfile")
+            if [[ " $SHIPPED " == *" $dir "* ]] && ! output=$(cd "$dir" && npm audit --omit=dev 2>&1); then
+              report error "$dir" runtime "$output"
+              failed=1
+            elif ! output=$(cd "$dir" && npm audit 2>&1); then
+              report warning "$dir" "dev or test" "$output"
+            else
+              echo "$dir: no known vulnerabilities"
+            fi
+          done
+          exit $failed
