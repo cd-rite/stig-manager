@@ -321,6 +321,8 @@ This option is intended for evaluating STIG Manager, or for use on disconnected 
 
 All data, including the MySQL data directory, is stored in a ``data`` folder alongside the application. To back up your work, close the application and copy the ``data`` folder somewhere safe; restore by copying it back. Never copy the folder while the application is running — the database files will be in an inconsistent state.
 
+Each time the application starts it writes a new log file, ``data/log/app-<start time>.log``, containing everything shown in the console window. The ten most recent are kept. The MySQL error log is ``data/log/mysqld.err``. Include these files when reporting a problem.
+
 In this mode you hold the Application Manager (``admin``) privilege, so administrative upkeep normally handled by your organization falls to you. In particular, you are responsible for importing and updating your own reference STIGs from DISA's quarterly Compilations — see :ref:`stig-import` in the :ref:`admin-quickstart`.
 
 .. note::

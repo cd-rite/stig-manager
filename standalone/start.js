@@ -67,12 +67,44 @@ function openBrowserWhenReady (url) {
   timer.unref()
 }
 
+// The API logs only to the console. Copy everything written there into a
+// per-launch file under <dataRoot>/log and keep the most recent launches, so a
+// log survives the console window closing.
+function startLogFile (dataRoot, keep = 10) {
+  try {
+    const logDir = path.join(dataRoot, 'log')
+    fs.mkdirSync(logDir, { recursive: true })
+    const previous = fs.readdirSync(logDir).filter(name => /^app-.*\.log$/.test(name)).sort()
+    for (const name of previous.slice(0, Math.max(0, previous.length - (keep - 1)))) {
+      fs.rmSync(path.join(logDir, name), { force: true })
+    }
+    // no colons: the name must be valid on Windows
+    const stamp = new Date().toISOString().replace(/\.\d+Z$/, '').replace(/:/g, '-')
+    const file = path.join(logDir, `app-${stamp}.log`)
+    const fd = fs.openSync(file, 'a')
+    for (const stream of [process.stdout, process.stderr]) {
+      const write = stream.write.bind(stream)
+      stream.write = (chunk, ...rest) => {
+        // synchronous, so lines written just before process.exit() are not lost
+        try { fs.writeSync(fd, chunk) } catch {}
+        return write(chunk, ...rest)
+      }
+    }
+    console.log(`[standalone] logging to ${file}`)
+  }
+  catch (err) {
+    console.error('[standalone] log file unavailable, logging to the console only:', err.message)
+  }
+}
+
 async function main () {
+  const dataRoot = process.env.STIGMAN_STANDALONE_DATA || path.join(__dirname, 'data')
+  startLogFile(dataRoot)
   const mysqlDir = findMysqlDir()
   if (mysqlDir) {
     const db = await startDatabase({
       mysqlDir,
-      dataRoot: process.env.STIGMAN_STANDALONE_DATA || path.join(__dirname, 'data')
+      dataRoot
     })
     process.env.STIGMAN_DB_HOST = '127.0.0.1'
     process.env.STIGMAN_DB_PORT = String(db.port)

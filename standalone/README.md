@@ -2,6 +2,17 @@
 
 Single-user, local-only build for people who want the checklist presentation without deploying the real app (no OIDC provider, no devops). Offered as a convenience; app behavior otherwise identical.
 
+## Security summary
+
+Standalone is reachable only from the machine it runs on. It is meant for one person on their own workstation, not as a shared or networked service.
+
+- **Loopback only.** The app (`:42001`), the sign-in provider (`:42000`) and MySQL all bind to `127.0.0.1`. Nothing listens on a network interface, so no other machine can connect and no firewall prompt appears.
+- **No installation footprint.** No installer, administrator rights, services, scheduled tasks, registry entries or autostart. It runs only while the launcher is running, and deleting the folder removes it completely.
+- **Executables.** Two: the Node.js runtime (OpenJS Foundation) and MySQL Community Server (Oracle), both unmodified vendor builds. Everything else is JavaScript, HTML and CSS.
+- **Data stays in the folder.** All data is in `data/` beside the application. It is not encrypted by the application; protection at rest is the workstation's file permissions and disk encryption.
+- **No login, by design.** Anyone who can open a browser on the machine while the app is running is signed in as the single local administrator, and the bundled MySQL accepts local `root` connections without a password. Loopback keeps other machines out; it does not separate users or processes on the same machine. Do not run it on a multi-user host such as a terminal server.
+- **Plain HTTP.** Traffic never leaves the loopback interface, so there is no TLS.
+
 ## What is in the bundle
 
 One folder, extracted from an archive. No installer, no services, no registry entries. Starting it runs two processes, both listening on loopback only, and the UI runs in the browser already on the machine:
@@ -33,7 +44,7 @@ One folder, extracted from an archive. No installer, no services, no registry en
 | `app/clientV2/dist/` | New web client | `clientV2/` build | Served at `/client-v2/` |
 | `app/docs/_build/html/` | Documentation | `docs/` Sphinx build | Served at `/docs` |
 | `mysql/` | MySQL Community Server 8.4 (CI pins 8.4.10), pruned to `mysqld`, `mysqladmin`, their libraries and `share/` | Oracle's no-install distribution | The database, run as an unprivileged child process |
-| `data/` | `mysql/` (the datadir) and `standalone.json` (database port and generated password) | Created on first run; not in the archive | All user data. Survives replacing the rest of the folder |
+| `data/` | `mysql/` (the datadir), `standalone.json` (database port and generated password) and `log/` (application and MySQL logs) | Created on first run; not in the archive | All user data. Survives replacing the rest of the folder |
 
 Startup order: `start.js` starts `mysqld` (initializing the datadir on first run), starts the OIDC provider, then loads the API in the same node process, which runs its database migrations and begins serving. When the API answers, the default browser opens to it.
 
@@ -45,7 +56,7 @@ Nothing in `api/`, `client/`, or `clientV2/`. Keycloak is replaced by an embedde
 
 - `oidc-provider.js` — ~200-line OP on `127.0.0.1` (default `:42000`): discovery, `/authorize` (PKCE S256 required, `response_mode=query`, loopback `redirect_uri` only), `/token` (authorization_code + refresh_token grants; refresh slides, so the session lives as long as the app runs), `/jwks`. Ephemeral RS256 keypair per process. Every authorization instantly 302s back with a code — no login UI. The user is always `localuser` (display name "Local User") with privileges `admin` + `create_collection` and the full stig-manager scope set. No `end_session_endpoint`, so the clients hide logout.
 - `db.js` — portable MySQL lifecycle: initializes a datadir on first run (`--initialize-insecure`), starts the bundled `mysqld` on a free loopback port with `--no-defaults` and a small-footprint flag set, provisions the `stigman` schema/user (random password persisted in `data/standalone.json`), and shuts down via SQL `SHUTDOWN` (async `stop()`) or a signal-safe `terminate()`. Uses the API's own mysql2 for provisioning — no dependencies of its own.
-- `start.js` — starts the bundled MySQL when a distribution is present (`STIGMAN_STANDALONE_MYSQL_DIR`, `mysql/` at repo root, or `mysql/` at bundle root), exports `STIGMAN_DB_*`, starts the provider, sets `STIGMAN_OIDC_PROVIDER` to it, defaults `STIGMAN_API_ADDRESS` to `127.0.0.1`, `STIGMAN_LOG_LEVEL` to `2` (warnings/errors only — raise for troubleshooting), and the `STIGMAN_CLIENT_WELCOME_*` vars to a "Standalone Instance" home-page notice (local-only, where data lives, how to back it up), then requires `api/source/index.js` in-process. Once the API answers, it opens the default browser (`STIGMAN_STANDALONE_OPEN_BROWSER=false` to disable). Without a bundled distribution it falls back to external `STIGMAN_DB_*` settings.
+- `start.js` — starts the bundled MySQL when a distribution is present (`STIGMAN_STANDALONE_MYSQL_DIR`, `mysql/` at repo root, or `mysql/` at bundle root), exports `STIGMAN_DB_*`, starts the provider, sets `STIGMAN_OIDC_PROVIDER` to it, defaults `STIGMAN_API_ADDRESS` to `127.0.0.1`, `STIGMAN_LOG_LEVEL` to `2` (warnings/errors only — raise for troubleshooting), and the `STIGMAN_CLIENT_WELCOME_*` vars to a "Standalone Instance" home-page notice (local-only, where data lives, how to back it up), then requires `api/source/index.js` in-process. Everything written to the console is also copied to `data/log/app-<start time>.log`, one file per launch, and the ten most recent are kept (the API itself logs only to stdout). Once the API answers, it opens the default browser (`STIGMAN_STANDALONE_OPEN_BROWSER=false` to disable). Without a bundled distribution it falls back to external `STIGMAN_DB_*` settings.
 - `package.sh` — assembles the end-user bundle (Linux POC): current node runtime, `api/source` with node_modules, both client dists, built docs (`docs/_build/html` → served at `/docs`; warns if missing), the launcher files, and a pruned MySQL (`bin/mysqld` + `bin/mysqladmin` + `lib/private` + `share` + `lib-bundled`; `lib/private` is required — mysqld RUNPATH resolves protobuf/abseil there). Output: `standalone/dist/stig-manager-standalone-linux-x64.tar.gz` (~125MB compressed, ~365MB unpacked). End-user experience: extract, `./start.sh`, browser opens; data lives in `data/` inside the bundle folder.
 - `package-win.sh` — same idea for Windows x64, cross-assembled from Linux/CI: `node.exe`, a fresh `npm ci --os=win32 --cpu=x64` of the API dependencies (platform-specific optional deps like `ffi-rs` must match the target; `file:` deps are zipped dereferenced), both client dists, docs, and a pruned MySQL winx64 (`mysqld.exe` + `mysqladmin.exe` + runtime DLLs from `bin/` + `share/`). Launcher is `start.cmd` (keeps the console window on failure). Output: `standalone/dist/stig-manager-standalone-win-x64.zip` (~104MB compressed, ~300MB unpacked).
 
