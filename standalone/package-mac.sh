@@ -1,20 +1,26 @@
 #!/usr/bin/env bash
-# Assemble a self-contained STIG Manager Standalone bundle for macOS arm64 (Apple silicon).
+# Assemble a self-contained STIG Manager Standalone bundle for macOS, either
+# arm64 (Apple silicon) or x64 (Intel).
 # Cross-assembled from Linux/WSL/CI -- the bundle contents are just files.
 # End-user experience: extract the archive, open start.command, browser opens.
 #
-# Usage: package-mac.sh <mysql-macos-arm64-dir> <node-darwin-arm64-dir> [staging-dir]
-#   <mysql-macos-arm64-dir>  extracted MySQL macos arm64 tar.gz distribution
-#   <node-darwin-arm64-dir>  extracted node-vX-darwin-arm64 distribution (contains bin/node)
-#   [staging-dir]            default: standalone/dist (gitignored)
+# Usage: package-mac.sh <arm64|x64> <mysql-macos-dir> <node-darwin-dir> [staging-dir]
+#   <arm64|x64>        target architecture; both distributions must match it
+#   <mysql-macos-dir>  extracted MySQL macos tar.gz distribution (arm64 or x86_64)
+#   <node-darwin-dir>  extracted node-vX-darwin-<arch> distribution (contains bin/node)
+#   [staging-dir]      default: standalone/dist (gitignored)
 set -euo pipefail
 
-MYSQL_DIST="${1:?usage: package-mac.sh <mysql-macos-arm64-dir> <node-darwin-arm64-dir> [staging-dir]}"
-NODE_DIST="${2:?usage: package-mac.sh <mysql-macos-arm64-dir> <node-darwin-arm64-dir> [staging-dir]}"
+USAGE="usage: package-mac.sh <arm64|x64> <mysql-macos-dir> <node-darwin-dir> [staging-dir]"
+ARCH="${1:?$USAGE}"
+MYSQL_DIST="${2:?$USAGE}"
+NODE_DIST="${3:?$USAGE}"
 REPO="$(cd "$(dirname "$0")/.." && pwd)"
-STAGING="${3:-$REPO/standalone/dist}"
-STAGE="$STAGING/stig-manager-standalone-macos"
+STAGING="${4:-$REPO/standalone/dist}"
+STAGE="$STAGING/stig-manager-standalone-macos-$ARCH"
 BUNDLE="$STAGE/stig-manager-standalone"
+
+case "$ARCH" in arm64|x64) ;; *) echo "$USAGE" >&2; exit 1 ;; esac
 
 [ -f "$MYSQL_DIST/bin/mysqld" ] || { echo "no mysqld under $MYSQL_DIST" >&2; exit 1; }
 [ -f "$NODE_DIST/bin/node" ] || { echo "no bin/node under $NODE_DIST" >&2; exit 1; }
@@ -26,12 +32,12 @@ mkdir -p "$BUNDLE/bin" "$BUNDLE/app/api" "$BUNDLE/app/client" "$BUNDLE/app/stand
 echo "-- node runtime"
 cp "$NODE_DIST/bin/node" "$BUNDLE/bin/node"
 
-echo "-- api (node_modules installed for darwin-arm64)"
+echo "-- api (node_modules installed for darwin-$ARCH)"
 cp -a "$REPO/api/source" "$BUNDLE/app/api/source"
 # platform-specific optional deps (e.g. ffi-rs) must match the target platform,
 # so install fresh for darwin instead of shipping the local node_modules
 rm -rf "$BUNDLE/app/api/source/node_modules"
-(cd "$BUNDLE/app/api/source" && npm ci --os=darwin --cpu=arm64 --no-audit --no-fund)
+(cd "$BUNDLE/app/api/source" && npm ci --os=darwin --cpu="$ARCH" --no-audit --no-fund)
 
 echo "-- clients"
 cp -a "$REPO/client/dist" "$BUNDLE/app/client/dist"
@@ -74,7 +80,7 @@ EOF
 chmod +x "$BUNDLE/start.command"
 
 echo "-- archive"
-tar -C "$STAGE" -czf "$STAGING/stig-manager-standalone-macos-arm64.tar.gz" stig-manager-standalone
+tar -C "$STAGE" -czf "$STAGING/stig-manager-standalone-macos-$ARCH.tar.gz" stig-manager-standalone
 
-du -sh "$BUNDLE" "$STAGING/stig-manager-standalone-macos-arm64.tar.gz"
+du -sh "$BUNDLE" "$STAGING/stig-manager-standalone-macos-$ARCH.tar.gz"
 echo "done: $BUNDLE"
