@@ -131,11 +131,10 @@ jobs:
           path: ./standalone/dist/stig-manager-standalone-macos-arm64.tar.gz
           if-no-files-found: error
 
-  # macos-15 is the oldest release the bundled MySQL build (macos15) supports
   smoke-test-macos:
     name: Smoke test macOS bundle
     needs: build-standalone-linux
-    runs-on: macos-15
+    runs-on: macos-latest
     steps:
       - name: Download macOS bundle
         uses: actions/download-artifact@v4

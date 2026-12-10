@@ -106,7 +106,7 @@ tar xf mysql-8.4.x-linux-glibc2.28-x86_64-minimal.tar.xz
 LD_LIBRARY_PATH=<dist>/lib-bundled <dist>/bin/mysqld --version   # sanity check
 ```
 
-CI does all of the above: `.github/workflows/build-standalone.yml` (manual dispatch) builds clients + docs, fetches the pinned MySQL distributions (linux minimal tarball, winx64 zip, macos15-arm64 tarball) and the node win-x64 and darwin-arm64 distributions, assembles `lib-bundled`, runs the three package scripts, smoke-tests the extracted Linux bundle inline, the Windows bundle in a `windows-latest` job and the macOS bundle in a `macos-15` job (API up, clients + docs served, issuer discovery, single mysqld, clean shutdown), and uploads the three archives as artifacts.
+CI does all of the above: `.github/workflows/build-standalone.yml` (manual dispatch) builds clients + docs, fetches the pinned MySQL distributions (linux minimal tarball, winx64 zip, macos15-arm64 tarball) and the node win-x64 and darwin-arm64 distributions, assembles `lib-bundled`, runs the three package scripts, smoke-tests the extracted Linux bundle inline, the Windows bundle in a `windows-latest` job and the macOS bundle in a `macos-latest` job (API up, clients + docs served, issuer discovery, single mysqld, clean shutdown), and uploads the three archives as artifacts.
 
 Docs section: `docs/installation-and-setup/installation-and-setup.rst` (`deploy-standalone`) and `envvars-standalone.csv` in the Environment Variables reference.
 
