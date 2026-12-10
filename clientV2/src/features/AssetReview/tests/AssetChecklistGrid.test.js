@@ -3,6 +3,7 @@ import { screen, waitFor } from '@testing-library/vue'
 import { beforeEach, describe, expect, it, vi } from 'vitest'
 import { h, ref } from 'vue'
 import { patchReview, postReviewBatch, putReview } from '../../../shared/api/reviewsApi.js'
+import { useGridSearch } from '../../../shared/composables/useGridSearch.js'
 import { renderWithProviders } from '../../../testUtils/utils.js'
 import AssetChecklistGrid from '../components/AssetChecklistGrid.vue'
 
@@ -39,11 +40,19 @@ vi.mock('../../../shared/composables/useGlobalError.js', () => ({
   useGlobalError: () => ({ triggerError }),
 }))
 
+// How the stubbed table orders its rows, like a user's sort
+const tableSort = vi.hoisted(() => ({ reversed: false }))
+
 vi.mock('../components/AssetChecklistGridTable.vue', () => ({
   default: {
     name: 'AssetChecklistGridTable',
     props: ['gridData'],
     emits: ['update:selectedRow', 'row-click', 'refresh'],
+    methods: {
+      shownRows() {
+        return tableSort.reversed ? [...this.gridData].reverse() : this.gridData
+      },
+    },
     template: `
       <div>
         <div data-testid="grid-table">{{ gridData.map(r => r.ruleId).join(",") }}</div>
@@ -325,6 +334,33 @@ describe('assetChecklistGrid search', () => {
   })
 })
 
+describe('assetChecklistGrid remembered search', () => {
+  it('selects the first rule the remembered search shows when the checklist loads', async () => {
+    // as the checklist itself would have left it: searching hidden columns by default
+    useGridSearch([], [], { stateKey: 'review', searchHidden: true }).term.value = 'r2'
+    const selectRule = vi.fn()
+    const { rerender } = render({ stateKey: 'review', selectRule, gridData: [], isChecklistLoading: true })
+    await rerender({ gridData: [SAVED_COMPLETE, SUBMITTED, ACCEPTED], isChecklistLoading: false })
+    expect(selectRule).toHaveBeenLastCalledWith('r2')
+  })
+
+  it('moves off a selected rule the search hides when another STIG\'s checklist loads', async () => {
+    useGridSearch([], [], { stateKey: 'review', searchHidden: true }).term.value = 'r2'
+    const selectRule = vi.fn()
+    const { rerender } = render({ stateKey: 'review', selectRule, selectedRuleId: 'r1', gridData: [], isChecklistLoading: true })
+    await rerender({ gridData: [SAVED_COMPLETE, SUBMITTED, ACCEPTED], isChecklistLoading: false })
+    expect(selectRule).toHaveBeenLastCalledWith('r2')
+  })
+
+  it('keeps the selection when the search hides every rule', async () => {
+    useGridSearch([], [], { stateKey: 'review', searchHidden: true }).term.value = 'no-such-rule'
+    const selectRule = vi.fn()
+    const { rerender } = render({ stateKey: 'review', selectRule, selectedRuleId: 'r3', gridData: [], isChecklistLoading: true })
+    await rerender({ gridData: [SAVED_COMPLETE, SUBMITTED, ACCEPTED], isChecklistLoading: false })
+    expect(selectRule).not.toHaveBeenCalled()
+  })
+})
+
 describe('assetChecklistGrid selection while the checklist reloads', () => {
   // Switching asset empties the grid and loads the new checklist; clearing the
   // selection then would strip ?ruleId from the URL the route just arrived on
@@ -357,5 +393,18 @@ describe('assetChecklistGrid selection while the checklist reloads', () => {
     await rerender({ gridData: [], isChecklistLoading: true })
     await rerender({ gridData: [ACCEPTED], isChecklistLoading: false })
     expect(selectRule).toHaveBeenLastCalledWith('r3')
+  })
+
+  it('selects the top row as the table sorts it, not the first in API order', async () => {
+    tableSort.reversed = true
+    try {
+      const selectRule = vi.fn()
+      const { rerender } = render({ selectRule, gridData: [], isChecklistLoading: true })
+      await rerender({ gridData: [SAVED_COMPLETE, SUBMITTED, ACCEPTED], isChecklistLoading: false })
+      expect(selectRule).toHaveBeenLastCalledWith('r3')
+    }
+    finally {
+      tableSort.reversed = false
+    }
   })
 })

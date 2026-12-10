@@ -2,7 +2,7 @@
 import Column from 'primevue/column'
 import DataTable from 'primevue/datatable'
 import { computed, ref } from 'vue'
-import { RouterLink } from 'vue-router'
+import { RouterLink, useRouter } from 'vue-router'
 import bot2 from '../../../assets/bot2.svg'
 import shieldGreenCheck from '../../../assets/shield-green-check.svg'
 import LabelsRow from '../../../components/columns/LabelsRow.vue'
@@ -16,18 +16,23 @@ import GridToolbar from '../../../components/common/GridToolbar.vue'
 import HighlightText from '../../../components/common/HighlightText.vue'
 import ManualBadge from '../../../components/common/ManualBadge.vue'
 import OverrideBadge from '../../../components/common/OverrideBadge.vue'
+import { REVIEW_FILTER_OPTIONS } from '../../../components/common/reviewFilterOptions.js'
+import ReviewTextCell from '../../../components/common/ReviewTextCell.vue'
 import StatusBadge from '../../../components/common/StatusBadge.vue'
 import StatusFooter from '../../../components/common/StatusFooter.vue'
+import { useLinkTo } from '../../../router/links.js'
 import { useColumnVisibility } from '../../../shared/composables/useColumnVisibility.js'
 import { useGridDensity } from '../../../shared/composables/useGridDensity.js'
-import { useGridSearch } from '../../../shared/composables/useGridSearch.js'
+import { forgetGridSearch, useGridSearch } from '../../../shared/composables/useGridSearch.js'
+import { useGridSort } from '../../../shared/composables/useGridSort.js'
 import { durationToNow } from '../../../shared/lib.js'
 import { getEngineDisplay } from '../../../shared/lib/checklistUtils.js'
 import { compactTablePt } from '../../../shared/lib/dataTablePt.js'
 import { capitalize, statusText } from '../../../shared/lib/exportCells.js'
-import { buildLabelFilterParams } from '../../../shared/lib/labelFilters.js'
+import { statusSortValue, stigsSortValue } from '../../../shared/lib/gridSorts.js'
 import { formatReviewDate } from '../../../shared/lib/reviewFormUtils.js'
 import { rowHeightPx } from '../../../shared/lib/rowHeights.js'
+import { assetReviewSearchKey } from '../../AssetReview/lib/assetReviewSearchKey.js'
 
 const props = defineProps({
   rows: { type: Array, default: () => [] },
@@ -46,13 +51,15 @@ const props = defineProps({
   // under the cci aggregator in "All STIGs" mode where one CCI maps to rules
   // across multiple STIGs.
   selectedBenchmarkId: { type: [String, null], default: null },
-  // Collection label filter, carried into Asset Review so its breadcrumb can return with it
-  selectedLabelNames: { type: Array, default: () => [] },
 })
 
 const emit = defineEmits(['retry'])
 
+const linkTo = useLinkTo()
+
 const dataTableRef = ref(null)
+// Highlights the clicked row; nothing else reads it
+const selectedRow = ref(null)
 
 // Row geometry lives in useGridDensity's table (same model as
 // AggregatedFindingsGrid). lineClamp both sets the row height and drives the
@@ -96,17 +103,21 @@ const TOGGLE_COLUMNS = [
 const { toggleableColumns, selectedColumns, visibleFields } = useColumnVisibility(TOGGLE_COLUMNS, 'findingsIndividual.columns')
 
 const stigIds = r => (r.stigs ?? []).map(s => s.benchmarkId)
+// Search, Filter rules and sort are remembered for the session under this key
+const stateKey = () => (props.collectionId ? `collection-findings:${props.collectionId}:reviews` : null)
 // Labels show inside the asset cell, so they search whenever Asset is visible
-const { term: searchTerm, filters: gridFilters, filteredRows, isFiltered, filterColumns, valueOptions, highlightTerm } = useGridSearch(decoratedRows, [
+const { term: searchTerm, hiddenSearch, filters: gridFilters, filteredRows, isFiltered, filterColumns, valueOptions, highlightTerm } = useGridSearch(decoratedRows, [
   { field: 'assetName', header: 'Asset' },
   { field: 'labels', header: 'Labels', filterValues: r => r.labels, multiple: true, shownWith: 'assetName' },
   { field: 'stigs', header: 'STIGs', filterValues: stigIds, multiple: true },
   { field: 'detail', header: 'Detail' },
   { field: 'comment', header: 'Comment' },
-  { field: 'resultEngine', header: 'Engine', filterValues: r => capitalize(r._engineDisplay) },
-  { field: 'status', header: 'Status', filterValues: r => statusText(r.status) },
+  { field: 'resultEngine', header: 'Engine', filterValues: r => capitalize(r._engineDisplay), optionComponent: REVIEW_FILTER_OPTIONS.engine },
+  { field: 'status', header: 'Status', filterValues: r => statusText(r.status), optionComponent: REVIEW_FILTER_OPTIONS.status },
   { field: 'username', header: 'Reviewer', filterValues: r => r.username },
-], { visibleFields })
+], { visibleFields, stateKey })
+// Sorted by asset until the user sorts, as in the legacy client
+const { sortField, sortOrder } = useGridSort(stateKey, { field: 'assetName' })
 
 // itemSize must cover the tallest cell: a <tr>'s height is a minimum, so an
 // over-tall cell grows the row past itemSize and drifts the virtual scroller's
@@ -138,7 +149,7 @@ function assetReviewTo(row) {
   if (!stig?.benchmarkId || !stig?.revisionStr || !props.collectionId) {
     return null
   }
-  return {
+  return linkTo({
     name: 'collection-asset-review',
     params: {
       collectionId: props.collectionId,
@@ -146,7 +157,27 @@ function assetReviewTo(row) {
       benchmarkId: stig.benchmarkId,
       revisionStr: stig.revisionStr,
     },
-    query: { ...buildLabelFilterParams(props.selectedLabelNames), ruleId: row.ruleId },
+    query: { ruleId: row.ruleId },
+  })
+}
+
+// A finding opens Asset Review unfiltered, so the linked rule shows. navigate() cancels the click
+// only when it navigates here, so a Ctrl-click (new tab) keeps this tab's filter.
+function openReview(event, navigate, to) {
+  navigate(event)
+  if (event.defaultPrevented) {
+    forgetGridSearch(assetReviewSearchKey(to.params))
+  }
+}
+
+// Double-clicking a row opens the same Asset Review as its shield
+const router = useRouter()
+
+function onRowDblclick(event) {
+  const to = assetReviewTo(event.data)
+  if (to) {
+    forgetGridSearch(assetReviewSearchKey(to.params))
+    router.push(to)
   }
 }
 
@@ -192,7 +223,7 @@ const centerBorderPt = { ...borderPt, columnHeaderContent: { style: 'justify-con
         <DensityControls grid-key="findings-individual" />
       </header>
       <GridToolbar v-if="selectedAggregated && !error">
-        <GridSearch v-model="searchTerm" label="Search reviews" placeholder="Search reviews..." />
+        <GridSearch v-model="searchTerm" v-bind="hiddenSearch" label="Search reviews" placeholder="Search reviews..." />
         <template #end>
           <GridFilterButton v-model="gridFilters" :columns="filterColumns" :value-options="valueOptions" />
           <ColumnToggle v-model="selectedColumns" :columns="toggleableColumns" />
@@ -214,6 +245,11 @@ const centerBorderPt = { ...borderPt, columnHeaderContent: { style: 'justify-con
       <div v-else class="table-container">
         <DataTable
           ref="dataTableRef"
+          v-model:selection="selectedRow"
+          v-model:sort-field="sortField"
+          v-model:sort-order="sortOrder"
+          selection-mode="single"
+          meta-key-selection
           :value="filteredRows"
           :loading="isLoading"
           data-key="_rowKey"
@@ -226,6 +262,7 @@ const centerBorderPt = { ...borderPt, columnHeaderContent: { style: 'justify-con
           striped-rows
           class="ind-grid-panel__table"
           :pt="tablePt"
+          @row-dblclick="onRowDblclick"
         >
           <Column field="assetName" header="Asset" sortable :style="{ width: '18rem', minWidth: '12rem' }" :pt="borderPt">
             <template #body="{ data }">
@@ -234,8 +271,8 @@ const centerBorderPt = { ...borderPt, columnHeaderContent: { style: 'justify-con
                   <div class="asset-cell__name" :title="data.assetName">
                     <HighlightText :text="data.assetName" :term="highlightTerm('assetName')" />
                   </div>
-                  <RouterLink v-if="assetReviewTo(data)" v-slot="{ href, navigate }" :to="assetReviewTo(data)" custom>
-                    <a :href="href" class="shield-action" title="Open Asset Review" @click.stop="navigate">
+                  <RouterLink v-if="assetReviewTo(data)" v-slot="{ href, navigate, route }" :to="assetReviewTo(data)" custom>
+                    <a :href="href" class="shield-action" title="Open Asset Review" @click.stop="openReview($event, navigate, route)">
                       <img :src="shieldGreenCheck" width="14" height="14" alt="Review">
                     </a>
                   </RouterLink>
@@ -256,22 +293,22 @@ const centerBorderPt = { ...borderPt, columnHeaderContent: { style: 'justify-con
               <span class="dim-value" :title="data._tsFormatted">{{ data._durationLabel }}</span>
             </template>
           </Column>
-          <Column v-if="visibleFields.has('stigs')" header="STIGs" field="stigs" :style="{ width: '14rem', minWidth: '11rem' }" :pt="borderPt">
+          <Column v-if="visibleFields.has('stigs')" header="STIGs" field="stigs" sortable :sort-field="stigsSortValue" :style="{ width: '14rem', minWidth: '11rem' }" :pt="borderPt">
             <template #body="{ data }">
               <span class="cell-text cell-text--clamped" :title="(data.stigs ?? []).map(s => s.benchmarkId).join(', ')"><HighlightText :text="(data.stigs ?? []).map(s => s.benchmarkId).join(', ') || '—'" :term="highlightTerm('stigs')" /></span>
             </template>
           </Column>
-          <Column v-if="visibleFields.has('detail')" field="detail" header="Detail" :style="{ minWidth: '12rem' }" :pt="borderPt">
+          <Column v-if="visibleFields.has('detail')" field="detail" header="Detail" sortable :style="{ minWidth: '12rem' }" :pt="borderPt">
             <template #body="{ data }">
-              <span class="cell-text cell-text--clamped" :title="data.detail"><HighlightText :text="data.detail || '—'" :term="highlightTerm('detail')" /></span>
+              <ReviewTextCell :text="data.detail" :term="highlightTerm('detail')" placeholder="—" />
             </template>
           </Column>
-          <Column v-if="visibleFields.has('comment')" field="comment" header="Comment" :style="{ minWidth: '12rem' }" :pt="borderPt">
+          <Column v-if="visibleFields.has('comment')" field="comment" header="Comment" sortable :style="{ minWidth: '12rem' }" :pt="borderPt">
             <template #body="{ data }">
-              <span class="cell-text cell-text--clamped" :title="data.comment"><HighlightText :text="data.comment || '—'" :term="highlightTerm('comment')" /></span>
+              <ReviewTextCell :text="data.comment" :term="highlightTerm('comment')" placeholder="—" />
             </template>
           </Column>
-          <Column v-if="visibleFields.has('resultEngine')" field="resultEngine" export-header="Engine" :pt="centerBorderPt" :style="{ width: '2.8rem', minWidth: '2.8rem', textAlign: 'center' }">
+          <Column v-if="visibleFields.has('resultEngine')" field="resultEngine" export-header="Engine" sort-field="resultEngine.product" sortable :pt="centerBorderPt" :style="{ width: '2.8rem', minWidth: '2.8rem', textAlign: 'center' }">
             <template #header>
               <img :src="bot2" alt="" class="engine-header-icon" title="Result engine">
             </template>
@@ -279,7 +316,7 @@ const centerBorderPt = { ...borderPt, columnHeaderContent: { style: 'justify-con
               <EngineIconCell :display="data._engineDisplay" />
             </template>
           </Column>
-          <Column v-if="visibleFields.has('status')" header="Status" field="status" :style="{ width: '5.5rem', minWidth: '5.5rem', textAlign: 'center' }" :pt="centerBorderPt">
+          <Column v-if="visibleFields.has('status')" header="Status" field="status" sortable :sort-field="statusSortValue" :style="{ width: '5.5rem', minWidth: '5.5rem', textAlign: 'center' }" :pt="centerBorderPt">
             <template #body="{ data }">
               <StatusBadge :status="data._statusLabel" />
             </template>
@@ -456,8 +493,7 @@ const centerBorderPt = { ...borderPt, columnHeaderContent: { style: 'justify-con
 }
 
 /* Size and line height come from the grid geometry (useGridDensity textSize),
-   so N clamped lines fill exactly N rows. Only the clamped Detail/Comment
-   cells use it. */
+   so N clamped lines fill exactly N rows. */
 .cell-text {
   font-size: var(--cell-font-size);
   line-height: var(--cell-line-height, 1.3);

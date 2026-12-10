@@ -20,6 +20,8 @@ import { useColumnVisibility } from '../../../../shared/composables/useColumnVis
 import { useCurrentUser } from '../../../../shared/composables/useCurrentUser.js'
 import { useGlobalError } from '../../../../shared/composables/useGlobalError.js'
 import { useGridSearch } from '../../../../shared/composables/useGridSearch.js'
+import { useGridSort } from '../../../../shared/composables/useGridSort.js'
+import { labelsSortValue } from '../../../../shared/lib/gridSorts.js'
 import { rowHeightPx } from '../../../../shared/lib/rowHeights.js'
 import { deleteAssets } from '../../api/assetManageApi.js'
 import { useAssetTable } from '../../composables/useAssetTable.js'
@@ -83,8 +85,11 @@ const selectedAssets = ref([])
 
 const visibleMetricColumns = computed(() => metricColumns.filter(c => visibleFields.value.has(c.field)))
 
+// Search, Filter rules and sort are remembered for the session under this key
+const stateKey = () => `collection-manage:${props.collectionId}:assets`
 const {
   term: searchTerm,
+  hiddenSearch,
   filters: gridFilters,
   filteredRows,
   isFiltered,
@@ -94,8 +99,10 @@ const {
 } = useGridSearch(tableData, [
   { field: 'assetName', header: 'Asset' },
   { field: 'labels', header: 'Labels', filterValues: r => r.labels, multiple: true },
-  { field: 'benchmarkIds', header: 'STIG', filterValues: r => r.benchmarkIds, multiple: true, quickSearch: false },
-], { visibleFields, selection: selectedAssets, dataKey: 'assetId' })
+  { field: 'benchmarkIds', header: 'STIG', filterValues: r => r.benchmarkIds, multiple: true, quickSearch: false, shownWith: 'stigCnt' },
+], { visibleFields, selection: selectedAssets, dataKey: 'assetId', stateKey })
+// Sorted by name until the user sorts, as in the legacy client
+const { sortField, sortOrder } = useGridSort(stateKey, { field: 'assetName' })
 
 function clearSelection() {
   selectedAssets.value = []
@@ -166,7 +173,7 @@ async function onDeleteConfirmed() {
 
     <div class="table-container">
       <GridToolbar compact>
-        <GridSearch v-model="searchTerm" label="Search assets" placeholder="Search assets..." />
+        <GridSearch v-model="searchTerm" v-bind="hiddenSearch" label="Search assets" placeholder="Search assets..." />
         <template #end>
           <GridFilterButton v-model="gridFilters" :columns="filterColumns" :value-options="valueOptions" />
           <ColumnToggle v-model="selectedColumns" :columns="toggleableColumns" />
@@ -175,6 +182,8 @@ async function onDeleteConfirmed() {
       <DataTable
         ref="dataTableRef"
         v-model:selection="selectedAssets"
+        v-model:sort-field="sortField"
+        v-model:sort-order="sortOrder"
         :value="filteredRows"
         data-key="assetId"
         scrollable
@@ -182,6 +191,7 @@ async function onDeleteConfirmed() {
         resizable-columns
         column-resize-mode="fit"
         selection-mode="multiple"
+        meta-key-selection
         :loading="isLoading"
         :virtual-scroller-options="{ itemSize: ROW_HEIGHT, delay: 0 }"
         :style="{ '--item-size': `${ROW_HEIGHT}px` }"
@@ -189,11 +199,12 @@ async function onDeleteConfirmed() {
         class="flex-fill clickable-rows"
         :table-style="{ 'table-layout': 'fixed' }"
         :pt="tablePt"
+        @row-dblclick="openEditModal($event.data.assetId)"
       >
         <Column selection-mode="multiple" style="width: 1rem; height: var(--item-size); padding: 0 0.5rem;" />
 
         <template #empty>
-          {{ isFiltered && tableData.length ? 'No assets match the search.' : 'No assets found.' }}
+          {{ isFiltered && tableData.length ? 'No assets match the current search and filters.' : 'No assets found.' }}
         </template>
 
         <Column field="assetName" header="Asset" sortable :pt="borderPt" style="width: 5.5rem; height: var(--item-size); padding: 0 0.5rem; overflow: hidden; white-space: nowrap; text-overflow: ellipsis;">
@@ -214,7 +225,7 @@ async function onDeleteConfirmed() {
           </template>
         </Column>
 
-        <Column v-if="visibleFields.has('labels')" field="labels" header="Labels" sortable :pt="borderPt" style="width: 9rem; height: var(--item-size); padding: 0 0.5rem; overflow: hidden; white-space: nowrap; text-overflow: ellipsis;">
+        <Column v-if="visibleFields.has('labels')" field="labels" header="Labels" sortable :sort-field="labelsSortValue" :pt="borderPt" style="width: 9rem; height: var(--item-size); padding: 0 0.5rem; overflow: hidden; white-space: nowrap; text-overflow: ellipsis;">
           <template #body="{ data }">
             <LabelsRow :labels="data.labels" :search-term="highlightTerm('labels')" compact />
           </template>

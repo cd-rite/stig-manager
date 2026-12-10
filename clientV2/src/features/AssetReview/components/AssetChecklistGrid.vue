@@ -3,6 +3,7 @@ import { computed, ref, toRefs, watch } from 'vue'
 import { useRoute } from 'vue-router'
 
 import ReviewEditPopover from '../../../components/common/ReviewEditPopover.vue'
+import { REVIEW_FILTER_OPTIONS } from '../../../components/common/reviewFilterOptions.js'
 import { fetchReview, patchReview, putReview } from '../../../shared/api/reviewsApi.js'
 import { useAsyncState } from '../../../shared/composables/useAsyncState.js'
 import { useColumnVisibility } from '../../../shared/composables/useColumnVisibility.js'
@@ -65,6 +66,11 @@ const props = defineProps({
     type: [String, Number],
     default: null,
   },
+  // Remembers the search, Filter rules and sort for the session under this key (useGridSearch stateKey)
+  stateKey: {
+    type: String,
+    default: null,
+  },
 })
 
 const emit = defineEmits(['review-saved', 'review-loaded', 'refresh'])
@@ -99,21 +105,46 @@ const {
   onApplied: () => emit('refresh'),
 })
 
-// Quick search covers the text columns whether shown or not, as before
-const { term: searchFilter, filters: gridFilters, filteredRows, isFiltered, filterColumns, valueOptions, highlightTerm } = useGridSearch(() => props.gridData, [
+const TOGGLEABLE_COLUMNS = [
+  { field: 'groupId', header: 'Group' },
+  { field: 'ruleId', header: 'Rule Id', defaultHidden: true },
+  { field: 'ruleTitle', header: 'Rule Title' },
+  { field: 'groupTitle', header: 'Group Title', defaultHidden: true },
+  { field: 'detail', header: 'Detail' },
+  { field: 'comment', header: 'Comment' },
+  { field: 'touchTs', icon: 'pi pi-clock' },
+]
+
+// Group/Rule Display menu presets; each sets only these four columns
+const DISPLAY_PRESETS = {
+  groupRule: { groupId: true, ruleId: false, ruleTitle: true, groupTitle: false },
+  groupGroup: { groupId: true, ruleId: false, ruleTitle: false, groupTitle: true },
+  ruleRule: { groupId: false, ruleId: true, ruleTitle: true, groupTitle: false },
+}
+
+const { selectedColumns, visibleFields: shownFields, setShown } = useColumnVisibility(TOGGLEABLE_COLUMNS, 'assetChecklistGrid.columns')
+
+const activePreset = computed(() => Object.keys(DISPLAY_PRESETS).find(key =>
+  Object.entries(DISPLAY_PRESETS[key]).every(([field, shown]) => shownFields.value.has(field) === shown),
+) ?? null)
+
+const visibleFields = computed(() => new Set(['severity', 'result', 'resultEngine', 'status', ...shownFields.value]))
+
+// Quick search starts out covering the text columns whether shown or not.
+// Listed in grid column order, which is the order of the Filter button's menu.
+const { term: searchFilter, hiddenSearch, filters: gridFilters, filteredRows, isFiltered, filterColumns, valueOptions, highlightTerm } = useGridSearch(() => props.gridData, [
+  { field: 'severity', header: 'CAT', filterValues: r => catLabel(r.severity), quickSearch: false, optionComponent: REVIEW_FILTER_OPTIONS.cat },
   { field: 'groupId', header: 'Group' },
   { field: 'ruleId', header: 'Rule Id' },
   { field: 'ruleTitle', header: 'Rule Title' },
   { field: 'groupTitle', header: 'Group Title' },
+  { field: 'result', header: 'Result', filterValues: r => getResultDisplay(r.result), quickSearch: false, optionComponent: REVIEW_FILTER_OPTIONS.result },
   { field: 'detail', header: 'Detail' },
   { field: 'comment', header: 'Comment' },
-  { field: 'username', header: 'User', searchText: r => [r.username, r.status?.user?.username].filter(Boolean).join(' ') },
-  { field: 'engineInfo', header: 'Engine product', searchText: r => [r.resultEngine?.product, r.resultEngine?.type, r.resultEngine?.version].filter(Boolean).join(' ') },
-  { field: 'severity', header: 'CAT', filterValues: r => catLabel(r.severity), quickSearch: false },
-  { field: 'result', header: 'Result', filterValues: r => getResultDisplay(r.result), quickSearch: false },
-  { field: 'resultEngine', header: 'Engine', filterValues: r => capitalize(getEngineDisplay(r)), quickSearch: false },
-  { field: 'status', header: 'Status', filterValues: r => statusText(r.status), quickSearch: false },
-])
+  { field: 'resultEngine', header: 'Engine', filterValues: r => capitalize(getEngineDisplay(r)), quickSearch: false, optionComponent: REVIEW_FILTER_OPTIONS.engine },
+  { field: 'engineInfo', header: 'Engine product', shownWith: 'resultEngine', filterValues: r => r.resultEngine?.product, searchText: r => [r.resultEngine?.product, r.resultEngine?.type, r.resultEngine?.version].filter(Boolean).join(' ') },
+  { field: 'status', header: 'Status', filterValues: r => statusText(r.status), quickSearch: false, optionComponent: REVIEW_FILTER_OPTIONS.status },
+], { visibleFields, searchHidden: true, stateKey: () => props.stateKey })
 
 // Bulk submit/accept act on the rows left after search and filters
 watch(filteredRows, (rows) => {
@@ -169,6 +200,7 @@ const selectedRow = computed(() => {
   return ruleLookupMap.value.get(selectedRuleId.value) ?? null
 })
 const reviewEditPopover = ref()
+const gridTable = ref()
 const editingRow = ref(null)
 
 const currentReview = computed(() => gridData.value.find(r => r.ruleId === editingRow.value?.ruleId) ?? null)
@@ -233,31 +265,6 @@ const exportFilename = computed(() =>
   `${props.asset?.name ?? 'asset'}-${route.params.benchmarkId ?? 'stig'}`,
 )
 
-const TOGGLEABLE_COLUMNS = [
-  { field: 'groupId', header: 'Group' },
-  { field: 'ruleId', header: 'Rule Id', defaultHidden: true },
-  { field: 'ruleTitle', header: 'Rule Title' },
-  { field: 'groupTitle', header: 'Group Title', defaultHidden: true },
-  { field: 'detail', header: 'Detail' },
-  { field: 'comment', header: 'Comment' },
-  { field: 'touchTs', icon: 'pi pi-clock' },
-]
-
-// Group/Rule Display menu presets; each sets only these four columns
-const DISPLAY_PRESETS = {
-  groupRule: { groupId: true, ruleId: false, ruleTitle: true, groupTitle: false },
-  groupGroup: { groupId: true, ruleId: false, ruleTitle: false, groupTitle: true },
-  ruleRule: { groupId: false, ruleId: true, ruleTitle: true, groupTitle: false },
-}
-
-const { selectedColumns, visibleFields: shownFields, setShown } = useColumnVisibility(TOGGLEABLE_COLUMNS, 'assetChecklistGrid.columns')
-
-const activePreset = computed(() => Object.keys(DISPLAY_PRESETS).find(key =>
-  Object.entries(DISPLAY_PRESETS[key]).every(([field, shown]) => shownFields.value.has(field) === shown),
-) ?? null)
-
-const visibleFields = computed(() => new Set(['severity', 'result', 'resultEngine', 'status', ...shownFields.value]))
-
 const { itemSize, gridStyle } = useGridDensity('asset-review-checklist')
 
 watch([
@@ -266,7 +273,6 @@ watch([
   () => route.params.benchmarkId,
   () => route.params.revisionStr,
 ], () => {
-  searchFilter.value = ''
   // The router reuses this component across assets, so an open row editor
   // (and any unsaved edits in it) would otherwise carry over to the new asset.
   if (editingRow.value) {
@@ -346,13 +352,11 @@ watch([() => gridData.value, () => isLoading.value], ([data, loading]) => {
     return
   }
 
-  const isValid = selectedRuleId.value && data.some(r => r.ruleId === selectedRuleId.value)
-
-  if (!isValid) {
-    const firstVisible = data[0]
-    if (firstVisible) {
-      selectRule(firstVisible.ruleId)
-    }
+  // Only a rule the search and filters show stays selected (any rule, if they hide all), so a
+  // filter carried over from the asset's other STIGs isn't hiding the selection. Else the top row as sorted.
+  const shown = filteredRows.value.length ? filteredRows.value : data
+  if (!selectedRuleId.value || !shown.some(r => r.ruleId === selectedRuleId.value)) {
+    selectRule((gridTable.value?.shownRows()[0] ?? shown[0]).ruleId)
   }
 
   if (editingRow.value) {
@@ -361,7 +365,7 @@ watch([() => gridData.value, () => isLoading.value], ([data, loading]) => {
       editingRow.value = updated
     }
   }
-})
+}, { flush: 'post' }) // after the table renders the new rows, so its sorted order is current
 
 function guardUnsaved(targetRuleId) {
   const isSameRow = editingRow.value?.ruleId === targetRuleId
@@ -397,6 +401,7 @@ function onRowClick(event) {
       v-model:search-filter="searchFilter"
       v-model:filters="gridFilters"
       v-model:selected-columns="selectedColumns"
+      :hidden-search="hiddenSearch"
       :active-preset="activePreset"
       :toggleable-columns="TOGGLEABLE_COLUMNS"
       :filter-columns="filterColumns"
@@ -412,6 +417,8 @@ function onRowClick(event) {
     />
 
     <AssetChecklistGridTable
+      ref="gridTable"
+      :state-key="stateKey"
       :selected-row="selectedRow" :grid-data="filteredRows" :is-loading="isLoading"
       :total-count="gridData.length"
       :is-filtered="isFiltered"

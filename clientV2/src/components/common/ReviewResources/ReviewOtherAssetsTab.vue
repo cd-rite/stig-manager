@@ -10,6 +10,7 @@ import { durationToNow } from '../../../shared/lib.js'
 import { getEngineDisplay, getResultDisplay } from '../../../shared/lib/checklistUtils.js'
 import { gridColumnPt } from '../../../shared/lib/dataTablePt.js'
 import { capitalize } from '../../../shared/lib/exportCells.js'
+import { assetLabelsSortValue, reviewResultSortValue } from '../../../shared/lib/gridSorts.js'
 import { formatReviewDate } from '../../../shared/lib/reviewFormUtils.js'
 import { rowHeightPx } from '../../../shared/lib/rowHeights.js'
 import { TOOLTIPS } from '../../../shared/lib/tooltips.js'
@@ -20,6 +21,7 @@ import LongTextPopover from '../LongTextPopover.vue'
 import ManualBadge from '../ManualBadge.vue'
 import OverrideBadge from '../OverrideBadge.vue'
 import ResultBadge from '../ResultBadge.vue'
+import { REVIEW_FILTER_OPTIONS } from '../reviewFilterOptions.js'
 import StatusBadge from '../StatusBadge.vue'
 import StatusFooter from '../StatusFooter.vue'
 import { reviewResourcesTablePt } from './tablePt.js'
@@ -113,11 +115,11 @@ const tabBarEnd = inject('reviewTabBarEnd', null)
 const { filters: gridFilters, filteredRows, isFiltered, filterColumns, valueOptions, clear: clearFilters } = useGridSearch(filteredOtherReviews, [
   { field: 'assetName', header: 'Asset' },
   { field: 'assetLabels', header: 'Labels', filterValues: r => r.assetLabels, multiple: true },
-  { field: 'result', header: 'Result', filterValues: r => getResultDisplay(r.result) ?? '' },
-  { field: 'engine', header: 'Engine', filterValues: r => capitalize(getEngineDisplay(r)) },
+  { field: 'result', header: 'Result', filterValues: r => getResultDisplay(r.result) ?? '', optionComponent: REVIEW_FILTER_OPTIONS.result },
+  { field: 'engine', header: 'Engine', filterValues: r => capitalize(getEngineDisplay(r)), optionComponent: REVIEW_FILTER_OPTIONS.engine },
   { field: 'detail', header: 'Detail' },
   { field: 'comment', header: 'Comment' },
-  { field: 'status', header: 'Status', filterValues: r => capitalize(r.status?.label ?? '') },
+  { field: 'status', header: 'Status', filterValues: r => capitalize(r.status?.label ?? ''), optionComponent: REVIEW_FILTER_OPTIONS.status },
   { field: 'username', header: 'User', filterValues: r => r.username },
 ])
 
@@ -210,19 +212,19 @@ watch([() => ruleId.value, () => collectionId.value], () => {
         </template>
       </Column>
 
-      <Column field="assetLabels" header="Labels" :style="{ width: '9rem' }" :pt="columnPt.left">
+      <Column field="assetLabels" header="Labels" sortable :sort-field="assetLabelsSortValue" :style="{ width: '9rem' }" :pt="columnPt.left">
         <template #body="{ data }">
           <LabelsRow :labels="data.assetLabels" compact />
         </template>
       </Column>
 
-      <Column field="result" header="Result" :style="{ width: '6rem' }" :pt="columnPt.center">
+      <Column field="result" header="Result" sortable :sort-field="reviewResultSortValue" :style="{ width: '6rem' }" :pt="columnPt.center">
         <template #body="{ data }">
           <ResultBadge v-if="getResultDisplay(data.result)" :status="getResultDisplay(data.result)" />
         </template>
       </Column>
 
-      <Column field="resultEngine" export-header="Engine" :style="{ width: '4.5rem' }" :pt="columnPt.center">
+      <Column field="resultEngine" export-header="Engine" sort-field="resultEngine.product" sortable :style="{ width: '4.5rem' }" :pt="columnPt.center">
         <template #header>
           <img
             src="../../../assets/bot2.svg"
@@ -256,7 +258,7 @@ watch([() => ruleId.value, () => collectionId.value], () => {
         </template>
       </Column>
 
-      <Column field="detail" header="Detail" :style="{ width: '13.75rem' }" :pt="columnPt.left">
+      <Column field="detail" header="Detail" sortable :pt="columnPt.left">
         <template #body="{ data }">
           <span
             v-if="data.detail"
@@ -270,7 +272,7 @@ watch([() => ruleId.value, () => collectionId.value], () => {
         </template>
       </Column>
 
-      <Column field="comment" header="Comment" :style="{ width: '13.75rem' }" :pt="columnPt.left">
+      <Column field="comment" header="Comment" sortable :pt="columnPt.left">
         <template #body="{ data }">
           <span
             v-if="data.comment"
@@ -294,7 +296,7 @@ watch([() => ruleId.value, () => collectionId.value], () => {
         </template>
       </Column>
 
-      <Column field="username" header="User" :style="{ width: '7.25rem' }" :pt="columnPt.left">
+      <Column field="username" header="User" sortable :style="{ width: '7.25rem' }" :pt="columnPt.left">
         <template #body="{ data }">
           <span
             v-if="data.username"
@@ -371,9 +373,12 @@ watch([() => ruleId.value, () => collectionId.value], () => {
   border-top: none;
 }
 
-/* Allow table to expand and scroll horizontally if needed. */
+/* Fixed layout: every column keeps its set width except Detail and Comment,
+   which have none and share what is left. The floor keeps those two readable
+   in a narrow box, where the table scrolls horizontally instead. */
 :deep(.p-datatable-table) {
   table-layout: fixed;
+  min-width: max(100%, 72rem);
 }
 
 :deep(.p-datatable-table-container),
@@ -392,8 +397,7 @@ watch([() => ruleId.value, () => collectionId.value], () => {
 }
 
 .cell-text--mono {
-  font-family: var(--font-mono);
-  color: var(--color-text-dim);
+  color: var(--color-text-primary);
   font-size: var(--text-md);
 }
 

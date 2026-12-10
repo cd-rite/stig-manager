@@ -17,6 +17,7 @@ import { fetchCollectionStigSummary } from '../../../../shared/api/collectionsAp
 import { useAsyncState } from '../../../../shared/composables/useAsyncState.js'
 import { useColumnVisibility } from '../../../../shared/composables/useColumnVisibility.js'
 import { useGridSearch } from '../../../../shared/composables/useGridSearch.js'
+import { useGridSort } from '../../../../shared/composables/useGridSort.js'
 import { rowHeightPx } from '../../../../shared/lib/rowHeights.js'
 import { useStigTable } from '../../composables/useStigTable.js'
 import StigAssignmentModal from './StigAssignmentModal.vue'
@@ -68,9 +69,12 @@ const visibleMetricColumns = computed(() => metricColumns.filter(c => visibleFie
 
 const selectedStigs = ref([])
 
+// Search, Filter rules and sort are remembered for the session under this key
+const stateKey = () => `collection-manage:${props.collectionId}:stigs`
 // Title isn't a column; it shows as the Benchmark ID tooltip
 const {
   term: searchTerm,
+  hiddenSearch,
   filters: gridFilters,
   filteredRows,
   isFiltered,
@@ -78,10 +82,12 @@ const {
   valueOptions,
   highlightTerm,
 } = useGridSearch(tableData, [
-  { field: 'benchmarkId', header: 'Benchmark ID' },
+  { field: 'benchmarkId', header: 'STIG', filterValues: r => r.benchmarkId },
   { field: 'title', header: 'Title', shownWith: 'benchmarkId' },
   { field: 'revisionStr', header: 'Revision' },
-], { visibleFields, selection: selectedStigs, dataKey: 'benchmarkId' })
+], { visibleFields, selection: selectedStigs, dataKey: 'benchmarkId', stateKey })
+// Sorted by name until the user sorts, as in the legacy client
+const { sortField, sortOrder } = useGridSort(stateKey, { field: 'benchmarkId' })
 
 const hasSelection = computed(() => selectedStigs.value.length > 0)
 const singleSelection = computed(() => selectedStigs.value.length === 1)
@@ -127,7 +133,7 @@ function openEditModal(stig) {
 
     <div class="table-container">
       <GridToolbar compact>
-        <GridSearch v-model="searchTerm" label="Search STIGs" placeholder="Search STIGs..." />
+        <GridSearch v-model="searchTerm" v-bind="hiddenSearch" label="Search STIGs" placeholder="Search STIGs..." />
         <template #end>
           <GridFilterButton v-model="gridFilters" :columns="filterColumns" :value-options="valueOptions" />
           <ColumnToggle v-model="selectedColumns" :columns="toggleableColumns" />
@@ -136,6 +142,8 @@ function openEditModal(stig) {
       <DataTable
         ref="dataTableRef"
         v-model:selection="selectedStigs"
+        v-model:sort-field="sortField"
+        v-model:sort-order="sortOrder"
         :value="filteredRows"
         data-key="benchmarkId"
         scrollable
@@ -150,11 +158,13 @@ function openEditModal(stig) {
         :table-style="{ 'table-layout': 'fixed' }"
         :pt="tablePt"
         selection-mode="multiple"
+        meta-key-selection
+        @row-dblclick="openEditModal($event.data)"
       >
         <Column selection-mode="multiple" style="width: 1rem; height: var(--item-size); padding: 0 0.5rem;" />
 
         <template #empty>
-          {{ isFiltered && tableData.length ? 'No STIGs match the search.' : 'No STIGs found.' }}
+          {{ isFiltered && tableData.length ? 'No STIGs match the current search and filters.' : 'No STIGs found.' }}
         </template>
 
         <Column

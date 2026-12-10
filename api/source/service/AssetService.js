@@ -5,6 +5,13 @@ const config = require('../utils/config')
 
 let _this = this
 
+// Checklist export marking (#1718): NONE counts as U; a U or CUI server gives CUI if a CUI/FOUO STIG is included, else U
+exports.checklistMarking = function (stigMarkings) {
+  const classification = config.settings.setClassification === 'NONE' ? 'U' : config.settings.setClassification
+  if (classification !== 'U' && classification !== 'CUI') return classification
+  return stigMarkings.some(marking => marking === 'CUI' || marking === 'FOUO') ? 'CUI' : 'U'
+}
+
 /**
 Generalized queries for asset(s).
 **/
@@ -574,12 +581,7 @@ exports.cklFromAssetStigs = async function cklFromAssetStigs (assetId, stigs) {
       }
       xmlJs.CHECKLIST.STIGS.iSTIG.push(iStigJs)
     }
-    // calculate the marking for this checklist
-    let marking = config.settings.setClassification === 'NONE' ? 'U' : config.settings.setClassification
-    if (marking === 'U' || marking === 'CUI') {
-      const sortedMarkings = markings.toSorted((a, b) => a.localeCompare(b)) // because CUI, FOUO, U sort alphabetically
-      marking = sortedMarkings[0] || 'U'
-    }
+    const marking = exports.checklistMarking(markings)
     return ({assetName: resultGetAsset[0].name, xmlJs, revisionStrResolved, marking})
   }
   finally {
@@ -816,13 +818,7 @@ exports.cklbFromAssetStigs = async function cklbFromAssetStigs (assetId, stigs) 
       cklb.stigs.push(stigObj)
     }
 
-    // calculate the marking for this checklist
-    let marking = config.settings.setClassification === 'NONE' ? 'U' : config.settings.setClassification
-    if (marking === 'U' || marking === 'CUI') {
-      const sortedMarkings = markings.toSorted((a, b) => a.localeCompare(b)) // because CUI, FOUO, U sort alphabetically
-      marking = sortedMarkings[0] || 'U'
-    }
-
+    const marking = exports.checklistMarking(markings)
     return ({assetName: resultGetAsset[0].name, cklb, revisionStrResolved, marking})
   }
   finally {
@@ -1041,10 +1037,7 @@ exports.xccdfFromAssetStig = async function (assetId, benchmarkId, revisionStr =
       }
     })
   }
-  let marking = config.settings.setClassification === 'NONE' ? 'U' : config.settings.setClassification
-  if (marking === 'U' || marking === 'CUI') {
-    marking = revision.marking || 'U' // if marking is not set, use U
-  }
+  const marking = exports.checklistMarking([revision.marking])
   return ({assetName: resultGetAsset[0].name, xmlJs, revisionStrResolved: revision.revisionStr, marking})
 }
 
@@ -1143,10 +1136,27 @@ exports.createAssets = async function({ assets, collectionId, svcStatus = {} }) 
     const [newAssets] = await connection.query('SELECT assetId FROM temp_assets')
     insertedAssetIds = newAssets.map(asset => asset.assetId)
 
-    // if assets with stig assignment inserted, update default rev and collection revision map
+    // If STIG assignments were inserted, add default_rev records for any benchmarkIds
+    // that are new to the Collection. Creating assignments cannot orphan a
+    // collection_rev_map record or change an existing default_rev record, so neither
+    // is recalculated. Recalculating them locks every stig_asset_map record and
+    // deadlocks concurrent Asset creation and Review posts.
     if (didInsertStigs) {
-        await dbUtils.pruneCollectionRevMap(connection)
-        await dbUtils.updateDefaultRev(connection, { collectionId: parseInt(collectionId) })
+      // FOR SHARE keeps a concurrent transaction from removing the default_rev
+      // records this transaction relies on until it commits.
+      const sqlNewBenchmarkIds = `
+        SELECT DISTINCT sa.benchmarkId
+        FROM temp_assets t
+        INNER JOIN stig_asset_map sa ON sa.assetId = t.assetId
+        LEFT JOIN default_rev dr
+            ON dr.collectionId = t.collectionId
+            AND dr.benchmarkId = sa.benchmarkId
+        WHERE dr.benchmarkId IS NULL
+        FOR SHARE OF dr`
+      const [newBenchmarkIds] = await connection.query(sqlNewBenchmarkIds)
+      for (const { benchmarkId } of newBenchmarkIds) {
+        await dbUtils.updateDefaultRev(connection, { collectionId: parseInt(collectionId), benchmarkId })
+      }
     }
   }
   await dbUtils.retryOnDeadlock2({ transactionFn, statusObj: svcStatus })
@@ -1162,7 +1172,7 @@ exports.deleteAsset = async function(assetId, userId, collectionId, svcStatus) {
       const sqlDelete = `UPDATE asset SET state = "disabled", stateDate = NOW(), stateUserId = ? where assetId = ?`
       await connection.query(sqlDelete, [userId, assetId])
       // changes above might have affected need for records in collection_rev_map
-      await dbUtils.pruneCollectionRevMap(connection)
+      await dbUtils.pruneCollectionRevMap(connection, {collectionId})
       await dbUtils.updateDefaultRev(connection, {collectionId})
       await connection.commit()
     }
@@ -1191,7 +1201,7 @@ exports.deleteAssets = async function(assetIds, userId, collectionId, svcStatus)
       const sqlDelete = `UPDATE asset SET state = "disabled", stateDate = NOW(), stateUserId = ? where assetId IN ?`
       await connection.query(sqlDelete, [userId, [assetIds]])
       // changes above might have affected need for records in collection_rev_map
-      await dbUtils.pruneCollectionRevMap(connection)
+      await dbUtils.pruneCollectionRevMap(connection, {collectionId})
       await dbUtils.updateDefaultRev(connection, {collectionId})
       await connection.commit()
     }
@@ -1257,12 +1267,13 @@ exports.removeStigFromAsset = async function ({assetId, benchmarkId, grant, svcS
       const sqlDelete = `DELETE FROM stig_asset_map where assetId = ? and benchmarkId = ?`
       await connection.query(sqlDelete, [assetId, benchmarkId])
       // changes above might have affected need for records in collection_rev_map
-      await dbUtils.pruneCollectionRevMap(connection)
+      await dbUtils.pruneCollectionRevMap(connection, {collectionId: grant.collectionId, benchmarkId})
       await dbUtils.updateDefaultRev(connection, {collectionId: grant.collectionId, benchmarkId})
       await connection.commit()
       return true
     }
-    return dbUtils.retryOnDeadlock(transaction, svcStatus)
+    // awaited so the connection is not released while the transaction is running
+    return await dbUtils.retryOnDeadlock(transaction, svcStatus)
   }
   catch (err) {
     if (typeof connection !== 'undefined') {
@@ -1288,7 +1299,7 @@ exports.removeStigsFromAsset = async function (assetId, grant, svcStatus) {
       await connection.query(sqlDelete, [assetId])
       
       // changes above might have affected need for records in collection_rev_map
-      await dbUtils.pruneCollectionRevMap(connection)
+      await dbUtils.pruneCollectionRevMap(connection, {collectionId: grant.collectionId})
       await dbUtils.updateDefaultRev(connection, {collectionId: grant.collectionId})
       await connection.commit()
     }
@@ -1535,7 +1546,7 @@ exports.attachAssetsToStig = async function(collectionId, benchmarkId, assetIds,
       }
 
       // changes above might have affected need for records in collection_rev_map 
-      await dbUtils.pruneCollectionRevMap(connection)
+      await dbUtils.pruneCollectionRevMap(connection, {collectionId, benchmarkId})
 
       await dbUtils.updateDefaultRev(connection, {
         collectionId: collectionId,
@@ -1677,11 +1688,12 @@ exports.updateAsset = async function( {assetId, body, currentCollectionId, trans
       }
 
       if (stigs || transferring) {
-        await dbUtils.pruneCollectionRevMap(connection)
         if (transferring) {
+          await dbUtils.pruneCollectionRevMap(connection, {collectionIds: [transferring.oldCollectionId, transferring.newCollectionId]})
           await dbUtils.updateDefaultRev(connection, {collectionIds: [transferring.oldCollectionId, transferring.newCollectionId]})
         }
         else {
+          await dbUtils.pruneCollectionRevMap(connection, {collectionId: currentCollectionId})
           await dbUtils.updateDefaultRev(connection, {collectionId: currentCollectionId})
         }
         await dbUtils.updateStatsAssetStig( connection, {assetId} ) 

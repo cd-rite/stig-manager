@@ -56,6 +56,32 @@ describe('gridSearch.vue', () => {
     expect(emitted()['update:modelValue']).toEqual([['web'], ['']])
   })
 
+  it('drops a term still being typed when the state key changes', async () => {
+    const { emitted, rerender } = createWrapper({ stateKey: 'a' })
+    await fireEvent.update(screen.getByRole('textbox'), 'web')
+    await rerender({ stateKey: 'b' })
+
+    vi.advanceTimersByTime(250)
+    expect(emitted()['update:modelValue']).toBeFalsy()
+    expect(screen.getByRole('textbox')).toHaveValue('')
+  })
+
+  it('does not apply a term still being typed on blur, so a row clicked away to keeps its place', async () => {
+    const { emitted } = createWrapper()
+    await fireEvent.update(screen.getByRole('textbox'), 'web')
+    await fireEvent.blur(screen.getByRole('textbox'))
+
+    expect(emitted()['update:modelValue']).toBeFalsy()
+  })
+
+  it('applies a term still being typed on unmount', async () => {
+    const { emitted, unmount } = createWrapper()
+    await fireEvent.update(screen.getByRole('textbox'), 'web')
+    unmount()
+
+    expect(emitted()['update:modelValue']).toEqual([['web']])
+  })
+
   it('reflects an external model change without re-emitting it', async () => {
     const { emitted, rerender } = createWrapper({ modelValue: 'one' })
     expect(screen.getByRole('textbox')).toHaveValue('one')
@@ -64,5 +90,25 @@ describe('gridSearch.vue', () => {
     expect(screen.getByRole('textbox')).toHaveValue('two')
     vi.advanceTimersByTime(250)
     expect(emitted()['update:modelValue']).toBeFalsy()
+  })
+
+  it('offers the hidden-columns toggle only when it can apply, and flips it', async () => {
+    createWrapper()
+    expect(screen.queryByRole('button', { name: 'Search hidden columns' })).toBeNull()
+
+    const { emitted } = createWrapper({ canSearchHidden: true, searchHidden: true })
+    const toggle = screen.getByRole('button', { name: 'Search hidden columns' })
+    expect(toggle).toHaveAttribute('aria-pressed', 'true')
+    await fireEvent.click(toggle)
+    expect(emitted()['update:searchHidden']).toEqual([[false]])
+  })
+
+  it('counts results from hidden columns beside the toggle while it is on and there is a term', async () => {
+    const hiddenMatches = { count: 3, columns: ['Rule Id'] }
+    const { rerender } = createWrapper({ modelValue: 'sv', canSearchHidden: true, searchHidden: true, hiddenMatches })
+    expect(screen.getByRole('status', { name: '3 results from hidden columns' })).toHaveTextContent('3')
+
+    await rerender({ searchHidden: false })
+    expect(screen.queryByRole('status')).toBeNull()
   })
 })

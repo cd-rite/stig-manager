@@ -46,6 +46,8 @@ const selectedCollection = computed({
 })
 
 const ownerNames = c => (c.owners ?? []).map(o => o.displayName || o.username).join(' ')
+// Owners sort by the names as shown; collections without one last
+const ownersSortValue = c => ownerNames(c).toLowerCase() || null
 
 const { toggleableColumns, selectedColumns, visibleFields } = useColumnVisibility([
   { field: 'name', header: 'Name', locked: true },
@@ -57,7 +59,7 @@ const { toggleableColumns, selectedColumns, visibleFields } = useColumnVisibilit
   { field: 'collectionId', header: 'ID' },
 ], 'adminCollections.columns')
 
-const { term: searchTerm, filteredRows, isFiltered, highlightTerm } = useGridSearch(() => props.collections, [
+const { term: searchTerm, hiddenSearch, filteredRows, isFiltered, highlightTerm } = useGridSearch(() => props.collections, [
   { field: 'name', header: 'Name' },
   { field: 'owners', header: 'Owners', searchText: ownerNames },
   { field: 'collectionId', header: 'ID' },
@@ -83,7 +85,7 @@ const centerBorderPt = { ...borderPt, columnHeaderContent: { style: 'justify-con
         Delete Collection
       </ActionButton>
       <div class="toolbar-spacer" />
-      <GridSearch v-model="searchTerm" class="list-search" label="Search collections" placeholder="Search collections..." />
+      <GridSearch v-model="searchTerm" v-bind="hiddenSearch" class="list-search" label="Search collections" placeholder="Search collections..." />
       <ColumnToggle v-model="selectedColumns" :columns="toggleableColumns" />
     </ActionToolbar>
 
@@ -99,6 +101,8 @@ const centerBorderPt = { ...borderPt, columnHeaderContent: { style: 'justify-con
         scroll-height="flex"
         resizable-columns
         column-resize-mode="fit"
+        sort-field="name"
+        :sort-order="1"
         export-filename="Collections"
         class="flex-fill clickable-rows"
         :table-style="{ 'min-width': '50rem' }"
@@ -114,7 +118,7 @@ const centerBorderPt = { ...borderPt, columnHeaderContent: { style: 'justify-con
           </template>
         </Column>
 
-        <Column v-if="visibleFields.has('owners')" header="Owners" field="owners" :export-value="exportOwners" :pt="borderPt" style="width: 13%; vertical-align: top;">
+        <Column v-if="visibleFields.has('owners')" header="Owners" field="owners" sortable :sort-field="ownersSortValue" :export-value="exportOwners" :pt="borderPt" style="width: 13%; vertical-align: top;">
           <template #body="{ data }">
             <div v-if="data.owners && data.owners.length" class="owners-cell">
               <span

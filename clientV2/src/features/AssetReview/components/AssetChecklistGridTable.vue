@@ -9,16 +9,23 @@ import HighlightText from '../../../components/common/HighlightText.vue'
 import ManualBadge from '../../../components/common/ManualBadge.vue'
 import OverrideBadge from '../../../components/common/OverrideBadge.vue'
 import ResultBadge from '../../../components/common/ResultBadge.vue'
+import ReviewTextCell from '../../../components/common/ReviewTextCell.vue'
 import StatusBadge from '../../../components/common/StatusBadge.vue'
 import StatusFooter from '../../../components/common/StatusFooter.vue'
+import { useGridSort } from '../../../shared/composables/useGridSort.js'
 import { durationToNow } from '../../../shared/lib.js'
 import { calculateChecklistStats, getEngineDisplay, getResultDisplay, severityMap } from '../../../shared/lib/checklistUtils.js'
 import { gridColumnPt } from '../../../shared/lib/dataTablePt.js'
 import { exportTimestamp } from '../../../shared/lib/exportCells.js'
-import { severitySortValue, statusSortValue } from '../../../shared/lib/gridSorts.js'
+import { reviewResultSortValue, severitySortValue, statusSortValue } from '../../../shared/lib/gridSorts.js'
 import { formatReviewDate } from '../../../shared/lib/reviewFormUtils.js'
 
 const props = defineProps({
+  // Remembers the sort for the session under this key (the parent's useGridSearch stateKey)
+  stateKey: {
+    type: String,
+    default: null,
+  },
   // Rows after search and filters
   gridData: {
     type: Array,
@@ -157,6 +164,10 @@ watch(() => props.gridData, (data) => {
 }, { immediate: true, flush: 'post' })
 
 const defaultSortField = computed(() => props.visibleFields.has('groupId') ? 'groupId' : 'ruleId')
+const { sortField, sortOrder } = useGridSort(() => props.stateKey, { field: defaultSortField })
+
+// Rows in the order shown, for picking the top one
+defineExpose({ shownRows: () => dataTableRef.value?.processedData ?? processedGridData.value })
 
 const columnPt = {
   center: gridColumnPt('center'),
@@ -179,10 +190,10 @@ const dataTablePt = {
 <template>
   <DataTable
     ref="dataTableRef"
+    v-model:sort-field="sortField" v-model:sort-order="sortOrder"
     :selection="selectedRow" :value="processedGridData"
     :loading="isLoading" data-key="ruleId" selection-mode="single" :export-filename="exportFilename" scrollable scroll-height="flex"
-    :virtual-scroller-options="{ itemSize }" resizable-columns striped-rows :sort-field="defaultSortField"
-    :sort-order="1" class="checklist-grid__table" :pt="dataTablePt" @update:selection="(val) => $emit('update:selectedRow', val)"
+    :virtual-scroller-options="{ itemSize }" resizable-columns striped-rows class="checklist-grid__table" :pt="dataTablePt" @update:selection="(val) => $emit('update:selectedRow', val)"
     @row-click="$emit('row-click', $event)" @pointerdown.stop
   >
     <Column v-if="visibleFields.has('severity')" field="severity" header="CAT" :sort-field="severitySortValue" sortable :style="{ width: '6.5rem', minWidth: '6.5rem' }" :pt="columnPt.center">
@@ -234,7 +245,7 @@ const dataTablePt = {
       </template>
     </Column>
 
-    <Column v-if="visibleFields.has('result')" field="result" header="Result" sortable :style="{ width: '8%', minWidth: '6rem' }" :pt="columnPt.center">
+    <Column v-if="visibleFields.has('result')" field="result" header="Result" sortable :sort-field="reviewResultSortValue" :style="{ width: '8%', minWidth: '6rem' }" :pt="columnPt.center">
       <template #body="{ data }">
         <div data-result-cell class="cell-result">
           <ResultBadge v-if="getResultDisplay(data.result)" :status="getResultDisplay(data.result)" />
@@ -245,22 +256,13 @@ const dataTablePt = {
 
     <Column v-if="visibleFields.has('detail')" header="Detail" field="detail" sortable :style="{ width: '25%', minWidth: '14rem' }" :pt="columnPt.left">
       <template #body="{ data }">
-        <div class="cell-text-field">
-          <span v-if="data.detail" class="cell-text cell-text--clamped" :title="data.detail">
-            <HighlightText :text="data.detail" :term="highlightTerm('detail')" />
-          </span>
-          <span v-else class="cell-text cell-text--placeholder">Add review...</span>
-        </div>
+        <ReviewTextCell :text="data.detail" :term="highlightTerm('detail')" placeholder="Add review..." />
       </template>
     </Column>
 
     <Column v-if="visibleFields.has('comment')" header="Comment" field="comment" sortable :style="{ width: '25%', minWidth: '14rem' }" :pt="columnPt.left">
       <template #body="{ data }">
-        <div class="cell-text-field">
-          <span class="cell-text cell-text--clamped" :title="data.comment">
-            <HighlightText :text="data.comment" :term="highlightTerm('comment')" />
-          </span>
-        </div>
+        <ReviewTextCell :text="data.comment" :term="highlightTerm('comment')" />
       </template>
     </Column>
 
@@ -422,12 +424,6 @@ const dataTablePt = {
   min-width: 0;
 }
 
-.cell-text--placeholder {
-  color: var(--color-text-dim);
-  font-style: italic;
-  opacity: 0.5;
-}
-
 .engine-header-icon {
   width: 1.1rem;
   height: 1.1rem;
@@ -442,8 +438,6 @@ const dataTablePt = {
 
 /* Deep overrides for PrimeVue DataTable */
 :deep(.p-datatable-thead > tr > th) {
-  background: var(--color-background-dark);
-  color: var(--color-text-dim);
   font-size: var(--text-sm);
   font-weight: 600;
   text-transform: none;
@@ -452,7 +446,13 @@ const dataTablePt = {
   transition: background 0.15s;
 }
 
-:deep(.p-datatable-thead > tr > th:hover) {
+/* The sorted column keeps the theme's highlighted header */
+:deep(.p-datatable-thead > tr > th:not(.p-datatable-column-sorted)) {
+  background: var(--color-background-dark);
+  color: var(--color-text-dim);
+}
+
+:deep(.p-datatable-thead > tr > th:not(.p-datatable-column-sorted):hover) {
   background: color-mix(in srgb, var(--color-background-light) 10%, var(--color-background-dark));
 }
 

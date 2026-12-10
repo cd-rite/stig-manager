@@ -10,13 +10,15 @@ import GridFilterButton from '../../../components/common/GridFilterButton.vue'
 import GridSearch from '../../../components/common/GridSearch.vue'
 import GridToolbar from '../../../components/common/GridToolbar.vue'
 import HighlightText from '../../../components/common/HighlightText.vue'
+import { REVIEW_FILTER_OPTIONS } from '../../../components/common/reviewFilterOptions.js'
 import StatusFooter from '../../../components/common/StatusFooter.vue'
 import { useGridDensity } from '../../../shared/composables/useGridDensity.js'
 import { useGridSearch } from '../../../shared/composables/useGridSearch.js'
+import { useGridSort } from '../../../shared/composables/useGridSort.js'
 import { severityMap } from '../../../shared/lib/checklistUtils.js'
 import { compactTablePt } from '../../../shared/lib/dataTablePt.js'
 import { catLabel } from '../../../shared/lib/exportCells.js'
-import { severitySortValue } from '../../../shared/lib/gridSorts.js'
+import { severitySortValue, stigsSortValue } from '../../../shared/lib/gridSorts.js'
 import { FINDINGS_AGGREGATOR_OPTIONS, FINDINGS_AGGREGATORS } from '../constants.js'
 import PoamExport from './PoamExport.vue'
 import StigSelectorPanel from './StigSelectorPanel.vue'
@@ -120,7 +122,7 @@ function onFooterAction(key) {
 // Keyed like visibleColumns so the searchable columns follow the aggregator
 const stigIds = r => (r.stigs ?? []).map(s => s.benchmarkId)
 const SEARCH_COLUMNS = {
-  cat: { field: 'severity', header: 'CAT', filterValues: r => catLabel(r.severity), quickSearch: false },
+  cat: { field: 'severity', header: 'CAT', filterValues: r => catLabel(r.severity), quickSearch: false, optionComponent: REVIEW_FILTER_OPTIONS.cat },
   group: { field: 'groupId', header: 'Group' },
   rule: { field: 'ruleId', header: 'Rule' },
   cci: { field: 'cci', header: 'CCI' },
@@ -133,7 +135,10 @@ const searchColumns = computed(() => Object.entries(SEARCH_COLUMNS)
   .filter(([key]) => props.visibleColumns.has(key))
   .map(([, col]) => col))
 
-const { term: searchTerm, filters: gridFilters, filteredRows, isFiltered, filterColumns, valueOptions, highlightTerm } = useGridSearch(() => props.rows, searchColumns)
+const { term: searchTerm, hiddenSearch, filters: gridFilters, filteredRows, isFiltered, filterColumns, valueOptions, highlightTerm } = useGridSearch(() => props.rows, searchColumns, { stateKey: () => `collection-findings:${props.collectionId}:findings` })
+
+// A sort per grouping, so one on a column the other groupings lack (CCI, Rule) isn't carried over
+const { sortField, sortOrder } = useGridSort(() => `collection-findings:${props.collectionId}:findings:${props.aggregator}`, { field: 'assetCount', order: -1 })
 
 function onRowSelect(event) {
   emit('select-finding', event.data)
@@ -220,7 +225,7 @@ const flexCellPt = {
       </header>
 
       <GridToolbar>
-        <GridSearch v-model="searchTerm" label="Search findings" placeholder="Search findings..." />
+        <GridSearch v-model="searchTerm" v-bind="hiddenSearch" label="Search findings" placeholder="Search findings..." />
         <template #end>
           <GridFilterButton v-model="gridFilters" :columns="filterColumns" :value-options="valueOptions" />
         </template>
@@ -251,14 +256,14 @@ const flexCellPt = {
       <div v-else class="table-container">
         <DataTable
           ref="dataTableRef"
+          v-model:sort-field="sortField"
+          v-model:sort-order="sortOrder"
           :value="filteredRows"
           :loading="isLoading"
           :selection="selectedRow"
           selection-mode="single"
           export-filename="Findings"
           :data-key="aggregator"
-          sort-field="assetCount"
-          :sort-order="-1"
           scrollable
           scroll-height="flex"
           resizable-columns
@@ -310,7 +315,7 @@ const flexCellPt = {
               <span class="cell-asset-count">{{ data.assetCount }}</span>
             </template>
           </Column>
-          <Column v-if="visibleColumns.has('stigs')" header="STIGs" field="stigs" :style="{ minWidth: '16rem' }" :pt="flexCellPt">
+          <Column v-if="visibleColumns.has('stigs')" header="STIGs" field="stigs" sortable :sort-field="stigsSortValue" :style="{ minWidth: '16rem' }" :pt="flexCellPt">
             <template #body="{ data }">
               <span class="cell-text cell-text--clamped" :title="(data.stigs ?? []).map(s => s.benchmarkId).join(', ')"><HighlightText :text="(data.stigs ?? []).map(s => s.benchmarkId).join(', ') || '—'" :term="highlightTerm('stigs')" /></span>
             </template>

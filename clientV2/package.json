@@ -14,7 +14,7 @@
     "lint:fix": "eslint --fix"
   },
   "dependencies": {
-    "@nuwcdivnpt/stig-manager-client-modules": "^1.6.9",
+    "@nuwcdivnpt/stig-manager-client-modules": "^1.6.10",
     "@primeuix/themes": "^1.2.3",
     "@primevue/themes": "^4.4.1",
     "@trojs/openapi-dereference": "^0.2.5",
@@ -44,7 +44,7 @@
   },
   "overrides": {
     "minimatch": "^11.0.1",
-    "glob": "^14.0.3",
+    "glob": "^14.0.7",
     "katex": "^0.19.1"
   }
 }

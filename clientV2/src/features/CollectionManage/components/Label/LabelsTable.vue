@@ -12,6 +12,7 @@ import LabelChip from '../../../../components/common/Label.vue'
 import StatusFooter from '../../../../components/common/StatusFooter.vue'
 import { useColumnVisibility } from '../../../../shared/composables/useColumnVisibility.js'
 import { useGridSearch } from '../../../../shared/composables/useGridSearch.js'
+import { useGridSort } from '../../../../shared/composables/useGridSort.js'
 import { dashZero } from '../../../../shared/lib/numberFormat.js'
 
 const props = defineProps({
@@ -27,9 +28,14 @@ const props = defineProps({
     type: Array,
     default: () => [],
   },
+  // Remembers the search, Filter rules and sort for the session under this key (useGridSearch stateKey)
+  stateKey: {
+    type: String,
+    default: null,
+  },
 })
 
-const emit = defineEmits(['update:selected-labels', 'edit-label', 'footer-action'])
+const emit = defineEmits(['update:selected-labels', 'edit-label', 'tag-assets', 'footer-action'])
 
 const selection = computed({
   get: () => props.selectedLabels,
@@ -44,6 +50,7 @@ const { toggleableColumns, selectedColumns, visibleFields } = useColumnVisibilit
 
 const {
   term: searchTerm,
+  hiddenSearch,
   filters: gridFilters,
   filteredRows,
   isFiltered,
@@ -53,7 +60,9 @@ const {
 } = useGridSearch(() => props.labels ?? [], [
   { field: 'name', header: 'Name' },
   { field: 'description', header: 'Description' },
-], { visibleFields, selection, dataKey: 'labelId' })
+], { visibleFields, selection, dataKey: 'labelId', stateKey: () => props.stateKey })
+// Sorted by name until the user sorts, as in the legacy client
+const { sortField, sortOrder } = useGridSort(() => props.stateKey, { field: 'name' })
 
 const borderPt = { headerCell: { style: 'border-right: 1px solid var(--color-border-default)' } }
 const tablePt = {
@@ -78,7 +87,7 @@ const dataTableRef = ref(null)
 <template>
   <div class="table-container">
     <GridToolbar compact>
-      <GridSearch v-model="searchTerm" label="Search labels" placeholder="Search labels..." />
+      <GridSearch v-model="searchTerm" v-bind="hiddenSearch" label="Search labels" placeholder="Search labels..." />
       <template #end>
         <GridFilterButton v-model="gridFilters" :columns="filterColumns" :value-options="valueOptions" />
         <ColumnToggle v-model="selectedColumns" :columns="toggleableColumns" />
@@ -87,6 +96,8 @@ const dataTableRef = ref(null)
     <DataTable
       ref="dataTableRef"
       v-model:selection="selection"
+      v-model:sort-field="sortField"
+      v-model:sort-order="sortOrder"
       :value="filteredRows"
       data-key="labelId"
       scrollable
@@ -94,16 +105,18 @@ const dataTableRef = ref(null)
       resizable-columns
       column-resize-mode="fit"
       selection-mode="multiple"
+      meta-key-selection
       :loading="isLoading"
       export-filename="CollectionLabels"
       class="flex-fill"
       :table-style="{ 'table-layout': 'fixed' }"
       :pt="tablePt"
+      @row-dblclick="emit('tag-assets', $event.data)"
     >
       <Column selection-mode="multiple" style="width: 2.7rem; height: 32px; padding: 0 0.5rem;" />
 
       <template #empty>
-        {{ isFiltered && labels.length ? 'No labels match the search.' : 'No labels found.' }}
+        {{ isFiltered && labels.length ? 'No labels match the current search and filters.' : 'No labels found.' }}
       </template>
 
       <Column

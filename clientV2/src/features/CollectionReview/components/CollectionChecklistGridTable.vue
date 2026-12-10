@@ -10,13 +10,20 @@ import HighlightText from '../../../components/common/HighlightText.vue'
 import ResultBadge from '../../../components/common/ResultBadge.vue'
 import StatusBadge from '../../../components/common/StatusBadge.vue'
 import StatusFooter from '../../../components/common/StatusFooter.vue'
+import { useGridSort } from '../../../shared/composables/useGridSort.js'
 import { durationToNow } from '../../../shared/lib.js'
 import { severityMap } from '../../../shared/lib/checklistUtils.js'
 import { gridColumnPt } from '../../../shared/lib/dataTablePt.js'
 import { severitySortValue } from '../../../shared/lib/gridSorts.js'
 import { dashZero } from '../../../shared/lib/numberFormat.js'
+import { formatReviewDate } from '../../../shared/lib/reviewFormUtils.js'
 
 const props = defineProps({
+  // Remembers the sort for the session under this key (the parent's useGridSearch stateKey)
+  stateKey: {
+    type: String,
+    default: null,
+  },
   // Rows after search and filters
   gridData: {
     type: Array,
@@ -70,6 +77,12 @@ const props = defineProps({
 const emit = defineEmits(['update:selectedRow', 'refresh'])
 
 const dataTableRef = ref(null)
+// Sorted by Group (Rule Id when Group is hidden) until the user sorts, as in Asset Review
+const defaultSortField = computed(() => props.visibleFields.has('groupId') ? 'groupId' : 'ruleId')
+const { sortField, sortOrder } = useGridSort(() => props.stateKey, { field: defaultSortField })
+
+// Rows in the order shown, for picking the top one
+defineExpose({ shownRows: () => dataTableRef.value?.processedData ?? props.gridData })
 
 function sumCounts(data) {
   const results = { fail: 0, pass: 0, notapplicable: 0, other: 0 }
@@ -124,10 +137,13 @@ const dataTablePt = {
 <template>
   <DataTable
     ref="dataTableRef"
+    v-model:sort-field="sortField"
+    v-model:sort-order="sortOrder"
     :value="gridData"
     :loading="isLoading"
     :selection="selectedRow"
     selection-mode="single"
+    meta-key-selection
     :export-filename="exportFilename"
     data-key="ruleId"
     scrollable
@@ -243,12 +259,12 @@ const dataTablePt = {
     <!-- Timestamp Columns -->
     <Column v-if="visibleFields.has('oldest')" field="timestamps.ts.min" header="Oldest" sortable :style="{ width: '5.5rem', minWidth: '5.5rem' }" :pt="columnPt.center">
       <template #body="{ data }">
-        <span v-if="data.timestamps?.ts?.min" class="cell-text" :title="data.timestamps.ts.min">{{ durationToNow(data.timestamps.ts.min) }}</span>
+        <span v-if="data.timestamps?.ts?.min" class="cell-text" :title="formatReviewDate(data.timestamps.ts.min)">{{ durationToNow(data.timestamps.ts.min) }}</span>
       </template>
     </Column>
     <Column v-if="visibleFields.has('newest')" field="timestamps.ts.max" header="Newest" sortable :style="{ width: '5.5rem', minWidth: '5.5rem' }" :pt="columnPt.center">
       <template #body="{ data }">
-        <span v-if="data.timestamps?.ts?.max" class="cell-text" :title="data.timestamps.ts.max">{{ durationToNow(data.timestamps.ts.max) }}</span>
+        <span v-if="data.timestamps?.ts?.max" class="cell-text" :title="formatReviewDate(data.timestamps.ts.max)">{{ durationToNow(data.timestamps.ts.max) }}</span>
       </template>
     </Column>
 
@@ -343,14 +359,18 @@ const dataTablePt = {
 }
 
 :deep(.p-datatable-thead > tr > th) {
-  background: var(--color-background-dark);
-  color: var(--color-text-dim);
   font-size: var(--text-sm);
   font-weight: 600;
   text-transform: none;
   border-bottom: 1px solid var(--color-border-default);
 }
-:deep(.p-datatable-thead > tr > th:hover) {
+
+/* The sorted column keeps the theme's highlighted header */
+:deep(.p-datatable-thead > tr > th:not(.p-datatable-column-sorted)) {
+  background: var(--color-background-dark);
+  color: var(--color-text-dim);
+}
+:deep(.p-datatable-thead > tr > th:not(.p-datatable-column-sorted):hover) {
   background: color-mix(in srgb, var(--color-background-light) 10%, var(--color-background-dark));
 }
 

@@ -139,9 +139,9 @@ function assetReviewTo(rowData) {
           <div class="grid-container">
             <MetricsSummaryGrid
               :api-metrics-summary="stigs"
+              state-key="collections:stigs"
               agg-type="stig"
               :is-loading="stigsLoading"
-              selectable
               collection-count
               data-key="revisionKey"
               :selected-key="selectedStig?.revisionKey"
@@ -158,10 +158,10 @@ function assetReviewTo(rowData) {
             <MetricsSummaryGrid
               title="Collections"
               :api-metrics-summary="collections"
+              state-key="collections:stig-collections"
               agg-type="collection"
               :is-loading="collectionsLoading"
               :empty-message="selectedStig ? 'No collections found for the selected STIG. Try refresh.' : 'Select a STIG to view associated collections.'"
-              selectable
               data-key="collectionId"
               :shield-to="stigReviewTo"
               :selected-key="selectedCollectionId"
@@ -179,11 +179,13 @@ function assetReviewTo(rowData) {
               title="Assets"
               :badge="selectedCollectionName"
               :api-metrics-summary="assets"
+              state-key="collections:stig-checklists"
               agg-type="unagg"
               :is-loading="assetsLoading"
               :empty-message="selectedCollectionId ? 'No assets associated with this STIG in the selected collection. Try refresh.' : 'Select a collection to view its assets for this STIG.'"
               parent-agg-type="stig"
               :shield-to="assetReviewTo"
+              data-key="assetId"
               @refresh="loadAssets"
             />
           </div>
