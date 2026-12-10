@@ -75,6 +75,22 @@ jobs:
       - name: Assemble Windows bundle
         run: ./standalone/package-win.sh "$MYSQL_WIN_DIR" "$NODE_WIN_DIR"
 
+      - name: Fetch macOS distributions
+        run: |
+          MYSQL_MAC=mysql-${MYSQL_VERSION}-macos15-arm64
+          curl -fsSL -o /tmp/mysql-mac.tar.gz \
+            https://dev.mysql.com/get/Downloads/MySQL-8.4/${MYSQL_MAC}.tar.gz
+          tar -C /tmp -xzf /tmp/mysql-mac.tar.gz
+          NODE_V=$(node --version)
+          curl -fsSL -o /tmp/node-mac.tar.gz \
+            https://nodejs.org/dist/${NODE_V}/node-${NODE_V}-darwin-arm64.tar.gz
+          tar -C /tmp -xzf /tmp/node-mac.tar.gz
+          echo "MYSQL_MAC_DIR=/tmp/${MYSQL_MAC}" >> $GITHUB_ENV
+          echo "NODE_MAC_DIR=/tmp/node-${NODE_V}-darwin-arm64" >> $GITHUB_ENV
+
+      - name: Assemble macOS bundle
+        run: ./standalone/package-mac.sh "$MYSQL_MAC_DIR" "$NODE_MAC_DIR"
+
       - name: Smoke test bundle
         run: |
           mkdir -p /tmp/smoke && cd /tmp/smoke
@@ -107,6 +123,48 @@ jobs:
           name: stig-manager-standalone-win-x64
           path: ./standalone/dist/stig-manager-standalone-win-x64.zip
           if-no-files-found: error
+
+      - name: Upload macOS bundle
+        uses: actions/upload-artifact@v4
+        with:
+          name: stig-manager-standalone-macos-arm64
+          path: ./standalone/dist/stig-manager-standalone-macos-arm64.tar.gz
+          if-no-files-found: error
+
+  # macos-15 is the oldest release the bundled MySQL build (macos15) supports
+  smoke-test-macos:
+    name: Smoke test macOS bundle
+    needs: build-standalone-linux
+    runs-on: macos-15
+    steps:
+      - name: Download macOS bundle
+        uses: actions/download-artifact@v4
+        with:
+          name: stig-manager-standalone-macos-arm64
+
+      - name: Smoke test bundle
+        run: |
+          tar xf stig-manager-standalone-macos-arm64.tar.gz
+          cd stig-manager-standalone
+          STIGMAN_STANDALONE_OPEN_BROWSER=false ./start.command &
+          APP_PID=$!
+          up=""
+          for i in $(seq 1 120); do
+            sleep 1
+            if curl -fsS -o /dev/null http://localhost:42001/api/op/definition; then up=1; break; fi
+          done
+          if [ -z "$up" ]; then cat data/log/mysqld.err 2>/dev/null || true; echo "API never came up" >&2; exit 1; fi
+          curl -fsS -o /dev/null http://localhost:42001/
+          curl -fsS -o /dev/null http://localhost:42001/docs/index.html
+          curl -fsS http://localhost:42000/.well-known/openid-configuration | grep -q jwks_uri
+          if [ "$(pgrep -x mysqld | wc -l)" -ne 1 ]; then echo "expected exactly one mysqld process" >&2; exit 1; fi
+          kill "$APP_PID"
+          wait "$APP_PID" || true
+          for i in $(seq 1 30); do
+            pgrep -x mysqld > /dev/null || break
+            sleep 1
+          done
+          if pgrep -x mysqld > /dev/null; then echo "mysqld still running after shutdown" >&2; exit 1; fi
 
   smoke-test-windows:
     name: Smoke test Windows bundle
