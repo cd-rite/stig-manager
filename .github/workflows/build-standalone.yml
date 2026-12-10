@@ -1,6 +1,8 @@
 name: Build Standalone Bundle
 on:
   workflow_dispatch:
+  push:
+    branches: [new-client-standalone]
 env:
   MYSQL_VERSION: 8.4.10
 jobs:
