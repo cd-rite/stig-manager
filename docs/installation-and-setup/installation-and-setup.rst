@@ -323,12 +323,24 @@ All data, including the MySQL data directory, is stored in a ``data`` folder alo
 
 Each time the application starts it writes a new log file, ``data/log/app-<start time>.log``, containing everything shown in the console window. The ten most recent are kept. The MySQL error log is ``data/log/mysqld.err``. Include these files when reporting a problem.
 
+**Importing results from a folder:**
+
+The bundle includes `STIG Manager Watcher <https://github.com/NUWCDIVNPT/stigman-watcher>`_, which imports result files without any action in the web client. Copy CKL, CKLB or XCCDF files into the ``data/import`` folder (subfolders are included). About once a minute Watcher imports the new files into a Collection named "Imports", creating Assets and STIG assignments as needed. The Collection and the folder are created the first time the application starts.
+
+- Results are imported only for STIGs that are already in the STIG library, so import your reference STIGs first. Results for other STIGs are skipped.
+- Each file is imported once. A file that is later replaced under the same name is not imported again; save updated results under a new file name.
+- Imported Reviews are attributed to a second user, ``stigman-watcher``, which is created automatically. It holds no privileges and has a Manage Grant in the "Imports" Collection.
+- Watcher imports into the Collection where ``stigman-watcher`` has a Manage or Owner Grant. To import into a different Collection, give that user a Manage Grant there, remove its Grant from "Imports", and restart the application. If the user has no such Grant when the application starts, a new "Imports" Collection is created. If a Collection with that name still exists, Watcher is not started and the console window says so.
+- Watcher writes its activity to ``data/log/watcher-<start time>.log``. Check this file if a copied file does not appear in the Collection.
+
+To run without Watcher, set ``STIGMAN_STANDALONE_WATCHER=false`` before starting the application.
+
 In this mode you hold the Application Manager (``admin``) privilege, so administrative upkeep normally handled by your organization falls to you. In particular, you are responsible for importing and updating your own reference STIGs from DISA's quarterly Compilations — see :ref:`stig-import` in the :ref:`admin-quickstart`.
 
 .. note::
-  STIG Manager is designed as a multi-user server application, deployed and supported by your organization's deployment/ops managers. The standalone option is offered as a convenience — a side benefit of the main project — not as its primary use case. Without a full deployment you lose the benefits of collaboration: shared Collections, multi-user visibility into Assessment progress, automated scan result imports, and an ops team maintaining backups and monitoring on your behalf.
+  STIG Manager is designed as a multi-user server application, deployed and supported by your organization's deployment/ops managers. The standalone option is offered as a convenience — a side benefit of the main project — not as its primary use case. Without a full deployment you lose the benefits of collaboration: shared Collections, multi-user visibility into Assessment progress, and an ops team maintaining backups and monitoring on your behalf.
 
-**Includes:** STIG Manager API, Web Client, embedded authentication, bundled database, runtime
+**Includes:** STIG Manager API, Web Client, STIG Manager Watcher, embedded authentication, bundled database, runtime
 
 **Requirements:** Ability to run an ordinary user-level program and a web browser
 
