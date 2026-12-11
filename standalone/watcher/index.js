@@ -141,10 +141,13 @@ function spawnWatcher ({ watcherDir, apiBase, authority, clientSecret, collectio
 }
 
 // Resolves the import Collection, creating it when needed, then starts the Watcher.
-async function startWatcher ({ watcherDir, apiBase, authority, clientSecret, importDir, dataRoot, logFile, localAccessToken, serviceAccessToken }) {
+async function startWatcher ({ watcherDir, apiBase, authority, clientSecret, importDir, logFile, localAccessToken, serviceAccessToken }) {
   fs.mkdirSync(importDir, { recursive: true })
-  // the Watcher logs a warning when its history file does not exist yet
-  const historyFile = path.join(dataRoot, 'watcher-history.txt')
+  // The history lives with the files it lists, where the user can edit it to
+  // have a file imported again. The Watcher scans only .ckl, .cklb and .xml
+  // files, so it does not read this one as a result.
+  // Created here because the Watcher logs a warning when it does not exist yet.
+  const historyFile = path.join(importDir, 'watcher-history.txt')
   if (!fs.existsSync(historyFile)) fs.writeFileSync(historyFile, '')
   const collection = await resolveImportCollection({ apiBase, localAccessToken, serviceAccessToken })
   spawnWatcher({ watcherDir, apiBase, authority, clientSecret, collectionId: collection.collectionId, importDir, historyFile, logFile })

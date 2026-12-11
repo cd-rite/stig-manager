@@ -140,7 +140,8 @@ async function main () {
   }
 
   const watcherDir = process.env.STIGMAN_STANDALONE_WATCHER === 'false' ? null : watcher.findWatcherDir()
-  const importDir = path.resolve(process.env.STIGMAN_STANDALONE_IMPORT_DIR || path.join(dataRoot, 'import'))
+  // the bundle launchers point this at an "imports" folder beside the start script
+  const importDir = path.resolve(process.env.STIGMAN_STANDALONE_IMPORT_DIR || path.join(__dirname, 'imports'))
   // only this launch's Watcher process is given the secret
   const serviceClient = watcherDir
     ? { ...watcher.SERVICE_CLIENT, clientSecret: crypto.randomBytes(32).toString('hex') }
@@ -175,7 +176,6 @@ async function main () {
           authority: issuer,
           clientSecret: serviceClient.clientSecret,
           importDir,
-          dataRoot,
           logFile: launchLogPath(dataRoot, 'watcher'),
           localAccessToken,
           serviceAccessToken

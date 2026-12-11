@@ -2,7 +2,7 @@
 "STIGMAN_STANDALONE_MYSQL_DIR","| **Default** ``mysql/`` at the bundle (or repository) root
 | Path to the portable MySQL distribution the launcher should run. If no distribution is found, the launcher expects an external database configured with the usual ``STIGMAN_DB_*`` variables","Standalone"
 "STIGMAN_STANDALONE_DATA","| **Default** the ``data`` folder alongside the application
-| Data root for the standalone instance. Holds the MySQL data directory, the generated ``standalone.json`` (database port and credentials), the logs, and the Watcher import folder and scan history. Copy this folder, with the application stopped, to back up or move an instance","Standalone"
+| Data root for the standalone instance. Holds the MySQL data directory, the generated ``standalone.json`` (database port and credentials) and the logs. Copy this folder, with the application stopped, to back up or move an instance","Standalone"
 "STIGMAN_STANDALONE_AUTH_PORT","| **Default** ``42000``
 | Localhost port for the embedded authentication (OIDC) service","Standalone"
 "STIGMAN_STANDALONE_DB_BUFFER_POOL_SIZE","| **Default** ``512M``
@@ -11,8 +11,8 @@
 | Set to ``false`` to prevent the launcher from opening the default web browser once the application is ready","Standalone"
 "STIGMAN_STANDALONE_WATCHER","| **Default** ``true``
 | Set to ``false`` to start without STIG Manager Watcher. The import folder is then not watched and the ``stigman-watcher`` user cannot obtain a token","Standalone"
-"STIGMAN_STANDALONE_IMPORT_DIR","| **Default** the ``import`` folder inside the data root
-| Folder that STIG Manager Watcher scans for CKL, CKLB and XCCDF files to import. Created if it does not exist","Standalone"
+"STIGMAN_STANDALONE_IMPORT_DIR","| **Default** the ``imports`` folder alongside the application
+| Folder that STIG Manager Watcher scans for CKL, CKLB and XCCDF files to import. Created if it does not exist. Also holds ``watcher-history.txt``, the list of files already imported","Standalone"
 "STIGMAN_STANDALONE_WATCHER_DIR","| **Default** the ``stigman-watcher`` folder in the launcher's ``watcher`` directory
 | Path to a STIG Manager Watcher directory (the one containing its ``index.js``, with its dependencies installed) to run in place of the bundled copy","Standalone"
-"WATCHER_*","| Watcher's own settings, passed through to it. ``WATCHER_MODE`` (default ``scan``), ``WATCHER_SCAN_INTERVAL`` (default ``60000``), ``WATCHER_HISTORY_FILE``, ``WATCHER_LOG_LEVEL`` (default ``warn``) and ``WATCHER_LOG_FILE_LEVEL`` (default ``info``) can be changed. The path, Collection, API, authority, client and log file settings are fixed by the launcher","Standalone"
+"WATCHER_*","| Watcher's own settings, passed through to it. ``WATCHER_MODE`` (default ``scan``), ``WATCHER_SCAN_INTERVAL`` (default ``60000``), ``WATCHER_HISTORY_FILE`` (default ``watcher-history.txt`` in the import folder), ``WATCHER_LOG_LEVEL`` (default ``warn``) and ``WATCHER_LOG_FILE_LEVEL`` (default ``info``) can be changed. The path, Collection, API, authority, client and log file settings are fixed by the launcher","Standalone"

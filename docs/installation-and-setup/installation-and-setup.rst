@@ -325,10 +325,10 @@ Each time the application starts it writes a new log file, ``data/log/app-<start
 
 **Importing results from a folder:**
 
-The bundle includes `STIG Manager Watcher <https://github.com/NUWCDIVNPT/stigman-watcher>`_, which imports result files without any action in the web client. Copy CKL, CKLB or XCCDF files into the ``data/import`` folder (subfolders are included). About once a minute Watcher imports the new files into a Collection named "Imports", creating Assets and STIG assignments as needed. The Collection and the folder are created the first time the application starts.
+The bundle includes `STIG Manager Watcher <https://github.com/NUWCDIVNPT/stigman-watcher>`_, which imports result files without any action in the web client. Copy CKL, CKLB or XCCDF files into the ``imports`` folder, which sits alongside the application's start script (subfolders are included). About once a minute Watcher imports the new files into a Collection named "Imports", creating Assets and STIG assignments as needed. The Collection and the folder are created the first time the application starts.
 
 - Results are imported only for STIGs that are already in the STIG library, so import your reference STIGs first. Results for other STIGs are skipped.
-- Each file is imported once. A file that is later replaced under the same name is not imported again; save updated results under a new file name.
+- Each file is imported once. A file that is later replaced under the same name is not imported again; save updated results under a new file name. Watcher keeps its list of imported files in ``imports/watcher-history.txt``. To import a file again, remove it from the folder, wait a minute or two, and copy it back. To import everything in the folder again, close the application and delete ``watcher-history.txt``.
 - Imported Reviews are attributed to a second user, ``stigman-watcher``, which is created automatically. It holds no privileges and has a Manage Grant in the "Imports" Collection.
 - Watcher imports into the Collection where ``stigman-watcher`` has a Manage or Owner Grant. To import into a different Collection, give that user a Manage Grant there, remove its Grant from "Imports", and restart the application. If the user has no such Grant when the application starts, a new "Imports" Collection is created. If a Collection with that name still exists, Watcher is not started and the console window says so.
 - Watcher writes its activity to ``data/log/watcher-<start time>.log``. Check this file if a copied file does not appear in the Collection.

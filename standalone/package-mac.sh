@@ -80,6 +80,7 @@ cat > "$BUNDLE/start.command" <<'EOF'
 #!/bin/sh
 cd "$(dirname "$0")"
 export STIGMAN_STANDALONE_DATA="$PWD/data"
+export STIGMAN_STANDALONE_IMPORT_DIR="${STIGMAN_STANDALONE_IMPORT_DIR:-$PWD/imports}"
 exec bin/node app/standalone/start.js
 EOF
 chmod +x "$BUNDLE/start.command"

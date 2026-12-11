@@ -67,6 +67,7 @@ printf '%s\r\n' \
   '@echo off' \
   'cd /d "%~dp0"' \
   'set "STIGMAN_STANDALONE_DATA=%~dp0data"' \
+  'if not defined STIGMAN_STANDALONE_IMPORT_DIR set "STIGMAN_STANDALONE_IMPORT_DIR=%~dp0imports"' \
   '"%~dp0bin\node.exe" "%~dp0app\standalone\start.js"' \
   'if errorlevel 1 (' \
   '  echo STIG Manager failed to start. See the messages above.' \
