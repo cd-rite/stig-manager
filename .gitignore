@@ -44,4 +44,6 @@ coverage/
 clientV2/clientV2.code-workspace
 clientV2/dist/
 standalone/watcher/stigman-watcher/
+standalone/data/
 standalone/imports/
+standalone/dist/
