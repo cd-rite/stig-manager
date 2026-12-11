@@ -5,6 +5,10 @@
 // (utils/auth.js + utils/jwksCache.js) and the client oidc-worker, so both
 // run unmodified. Every authorization instantly succeeds as a fixed local user
 // holding the admin and create_collection privileges.
+//
+// An optional service client can obtain tokens with the client_credentials
+// grant. Its tokens identify a separate user that holds no privileges, so what
+// it can reach is decided only by the Collection Grants it is given.
 
 const http = require('node:http')
 const crypto = require('node:crypto')
@@ -19,6 +23,13 @@ const SCOPE_STR = [
   'stig-manager:op'
 ].join(' ')
 
+// what STIG Manager Watcher requests
+const SERVICE_SCOPE_STR = [
+  'stig-manager:stig:read',
+  'stig-manager:collection',
+  'stig-manager:user:read'
+].join(' ')
+
 const CODE_LIFETIME_MS = 60 * 1000
 
 function b64uJson (obj) {
@@ -31,7 +42,8 @@ function startProvider ({
   username = 'localuser',
   displayName = 'Local User',
   accessTokenLifetime = 600,
-  refreshTokenLifetime = 86400
+  refreshTokenLifetime = 86400,
+  serviceClient // optional: { clientId, clientSecret, username, displayName }
 } = {}) {
   const issuer = `http://localhost:${port}`
   const { publicKey, privateKey } = crypto.generateKeyPairSync('rsa', { modulusLength: 2048 })
@@ -40,6 +52,14 @@ function startProvider ({
   Object.assign(publicJwk, { kid, alg: 'RS256', use: 'sig' })
 
   const codes = new Map() // code -> { codeChallenge, expires }
+
+  const localIdentity = { username, displayName, scope: SCOPE_STR, roles: ['admin', 'create_collection'] }
+  const serviceIdentity = serviceClient && {
+    username: serviceClient.username,
+    displayName: serviceClient.displayName,
+    scope: SERVICE_SCOPE_STR,
+    roles: []
+  }
 
   function signJwt (payload) {
     const signingInput = `${b64uJson({ alg: 'RS256', typ: 'JWT', kid })}.${b64uJson(payload)}`
@@ -67,19 +87,24 @@ function startProvider ({
     }
   }
 
-  function issueTokens () {
+  function signAccessToken (identity) {
     const now = Math.floor(Date.now() / 1000)
-    const access_token = signJwt({
+    return signJwt({
       iss: issuer,
-      sub: username,
+      sub: identity.username,
       jti: crypto.randomUUID(),
       iat: now,
       exp: now + accessTokenLifetime,
-      preferred_username: username,
-      name: displayName,
-      scope: SCOPE_STR,
-      realm_access: { roles: ['admin', 'create_collection'] }
+      preferred_username: identity.username,
+      name: identity.displayName,
+      scope: identity.scope,
+      realm_access: { roles: identity.roles }
     })
+  }
+
+  function issueTokens () {
+    const now = Math.floor(Date.now() / 1000)
+    const access_token = signAccessToken(localIdentity)
     // refresh tokens slide: each refresh grant returns a new full-lifetime refresh token
     const refresh_token = signJwt({
       iss: issuer,
@@ -99,6 +124,25 @@ function startProvider ({
 
   function tokenError (res, error_description) {
     sendJson(res, 400, { error: 'invalid_grant', error_description })
+  }
+
+  // client_secret_basic (Authorization header) or client_secret_post (form body)
+  function getClientCredentials (authorization, form) {
+    const [scheme, encoded] = authorization?.split(' ') ?? []
+    if (scheme?.toLowerCase() === 'basic' && encoded) {
+      const decoded = Buffer.from(encoded, 'base64').toString()
+      const separator = decoded.indexOf(':')
+      if (separator !== -1) {
+        return { clientId: decoded.slice(0, separator), clientSecret: decoded.slice(separator + 1) }
+      }
+    }
+    return { clientId: form.get('client_id'), clientSecret: form.get('client_secret') }
+  }
+
+  function isServiceClient ({ clientId, clientSecret }) {
+    if (!serviceClient || clientId !== serviceClient.clientId || typeof clientSecret !== 'string') return false
+    const digest = value => crypto.createHash('sha256').update(value).digest()
+    return crypto.timingSafeEqual(digest(clientSecret), digest(serviceClient.clientSecret))
   }
 
   function isLoopbackRedirect (redirectUri) {
@@ -136,9 +180,20 @@ function startProvider ({
     res.end()
   }
 
-  function handleToken (body, res) {
+  function handleToken (req, body, res) {
     const p = new URLSearchParams(body)
     const grantType = p.get('grant_type')
+    if (grantType === 'client_credentials') {
+      if (!isServiceClient(getClientCredentials(req.headers.authorization, p))) {
+        return sendJson(res, 401, { error: 'invalid_client' })
+      }
+      return sendJson(res, 200, {
+        access_token: signAccessToken(serviceIdentity),
+        token_type: 'Bearer',
+        expires_in: accessTokenLifetime,
+        scope: serviceIdentity.scope
+      })
+    }
     if (grantType === 'authorization_code') {
       const grant = codes.get(p.get('code'))
       codes.delete(p.get('code'))
@@ -166,7 +221,7 @@ function startProvider ({
     if (req.method === 'OPTIONS') {
       res.writeHead(204, {
         'Access-Control-Allow-Methods': 'GET, POST, OPTIONS',
-        'Access-Control-Allow-Headers': 'Content-Type'
+        'Access-Control-Allow-Headers': 'Content-Type, Authorization'
       })
       return res.end()
     }
@@ -179,7 +234,9 @@ function startProvider ({
         jwks_uri: `${issuer}/jwks`,
         response_types_supported: ['code'],
         response_modes_supported: ['query'],
-        grant_types_supported: ['authorization_code', 'refresh_token'],
+        grant_types_supported: serviceClient
+          ? ['authorization_code', 'refresh_token', 'client_credentials']
+          : ['authorization_code', 'refresh_token'],
         code_challenge_methods_supported: ['S256'],
         id_token_signing_alg_values_supported: ['RS256'],
         subject_types_supported: ['public'],
@@ -195,7 +252,7 @@ function startProvider ({
     if (req.method === 'POST' && url.pathname === '/token') {
       let body = ''
       req.on('data', chunk => { body += chunk })
-      req.on('end', () => handleToken(body, res))
+      req.on('end', () => handleToken(req, body, res))
       return
     }
     sendJson(res, 404, { error: 'not_found' })
@@ -205,7 +262,14 @@ function startProvider ({
     server.on('error', reject)
     server.listen(port, address, () => {
       console.log(`[standalone-auth] issuer ${issuer} listening on ${address}:${port} as user "${username}"`)
-      resolve({ server, issuer })
+      // the access token functions let the launcher call the API as either user
+      // without a round trip through the token endpoint
+      resolve({
+        server,
+        issuer,
+        localAccessToken: () => signAccessToken(localIdentity),
+        serviceAccessToken: serviceIdentity && (() => signAccessToken(serviceIdentity))
+      })
     })
   })
 }
