@@ -114,6 +114,13 @@ jobs:
           curl -fsS -o /dev/null http://localhost:42001/
           curl -fsS -o /dev/null http://localhost:42001/docs/index.html
           curl -fsS http://localhost:42000/.well-known/openid-configuration | grep -q jwks_uri
+          # the launcher starts the Watcher just after the API answers
+          watching=""
+          for i in $(seq 1 30); do
+            if grep -qs 'preflight api requests succeeded' data/log/watcher-*.log; then watching=1; break; fi
+            sleep 1
+          done
+          if [ -z "$watching" ]; then cat data/log/watcher-*.log 2>/dev/null || true; echo "Watcher did not start" >&2; exit 1; fi
           kill "$APP_PID"
           wait "$APP_PID" || true
 
@@ -180,6 +187,13 @@ jobs:
           curl -fsS -o /dev/null http://localhost:42001/
           curl -fsS -o /dev/null http://localhost:42001/docs/index.html
           curl -fsS http://localhost:42000/.well-known/openid-configuration | grep -q jwks_uri
+          # the launcher starts the Watcher just after the API answers
+          watching=""
+          for i in $(seq 1 30); do
+            if grep -qs 'preflight api requests succeeded' data/log/watcher-*.log; then watching=1; break; fi
+            sleep 1
+          done
+          if [ -z "$watching" ]; then cat data/log/watcher-*.log 2>/dev/null || true; echo "Watcher did not start" >&2; exit 1; fi
           if [ "$(pgrep -x mysqld | wc -l)" -ne 1 ]; then echo "expected exactly one mysqld process" >&2; exit 1; fi
           kill "$APP_PID"
           wait "$APP_PID" || true
@@ -222,6 +236,13 @@ jobs:
           (Invoke-WebRequest -UseBasicParsing -Uri 'http://localhost:42001/docs/index.html').StatusCode
           $d = Invoke-RestMethod -Uri 'http://localhost:42000/.well-known/openid-configuration'
           if (-not $d.jwks_uri) { throw 'issuer discovery missing jwks_uri' }
+          # the launcher starts the Watcher just after the API answers
+          $watching = $false
+          foreach ($i in 1..30) {
+            if (Select-String -Path (Join-Path $bundle 'data\log\watcher-*.log') -Pattern 'preflight api requests succeeded' -Quiet -ErrorAction SilentlyContinue) { $watching = $true; break }
+            Start-Sleep -Seconds 1
+          }
+          if (-not $watching) { Get-Content (Join-Path $bundle 'data\log\watcher-*.log') -ErrorAction SilentlyContinue; throw 'Watcher did not start' }
           if ((Get-Process mysqld).Count -ne 1) { throw 'expected exactly one mysqld process' }
           $dbport = (Get-Content (Join-Path $bundle 'data\standalone.json') | ConvertFrom-Json).port
           & (Join-Path $bundle 'mysql\bin\mysqladmin.exe') --no-defaults -h 127.0.0.1 --port=$dbport -u root shutdown

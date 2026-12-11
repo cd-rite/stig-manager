@@ -44,6 +44,11 @@ fi
 echo "-- standalone launcher"
 cp "$REPO/standalone/start.js" "$REPO/standalone/oidc-provider.js" "$REPO/standalone/db.js" "$BUNDLE/app/standalone/"
 
+echo "-- watcher"
+mkdir -p "$BUNDLE/app/standalone/watcher"
+cp "$REPO/standalone/watcher/index.js" "$BUNDLE/app/standalone/watcher/"
+"$REPO/standalone/fetch-watcher.sh" "$BUNDLE/app/standalone/watcher/stigman-watcher"
+
 echo "-- mysql (pruned)"
 cp "$MYSQL_DIST/bin/mysqld" "$BUNDLE/mysql/bin/"
 [ -x "$MYSQL_DIST/bin/mysqladmin" ] && cp "$MYSQL_DIST/bin/mysqladmin" "$BUNDLE/mysql/bin/"
