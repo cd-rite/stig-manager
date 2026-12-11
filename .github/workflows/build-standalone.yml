@@ -117,32 +117,34 @@ jobs:
           kill "$APP_PID"
           wait "$APP_PID" || true
 
+      # archive: false uploads each bundle as-is, named after the file, so a
+      # download from the run page is the bundle and not a zip wrapped around it
       - name: Upload bundle
-        uses: actions/upload-artifact@v4
+        uses: actions/upload-artifact@v7
         with:
-          name: stig-manager-standalone-linux-x64
           path: ./standalone/dist/stig-manager-standalone-linux-x64.tar.gz
+          archive: false
           if-no-files-found: error
 
       - name: Upload Windows bundle
-        uses: actions/upload-artifact@v4
+        uses: actions/upload-artifact@v7
         with:
-          name: stig-manager-standalone-win-x64
           path: ./standalone/dist/stig-manager-standalone-win-x64.zip
+          archive: false
           if-no-files-found: error
 
       - name: Upload macOS arm64 bundle
-        uses: actions/upload-artifact@v4
+        uses: actions/upload-artifact@v7
         with:
-          name: stig-manager-standalone-macos-arm64
           path: ./standalone/dist/stig-manager-standalone-macos-arm64.tar.gz
+          archive: false
           if-no-files-found: error
 
       - name: Upload macOS x64 bundle
-        uses: actions/upload-artifact@v4
+        uses: actions/upload-artifact@v7
         with:
-          name: stig-manager-standalone-macos-x64
           path: ./standalone/dist/stig-manager-standalone-macos-x64.tar.gz
+          archive: false
           if-no-files-found: error
 
   smoke-test-macos:
@@ -159,9 +161,9 @@ jobs:
     runs-on: ${{ matrix.runner }}
     steps:
       - name: Download macOS bundle
-        uses: actions/download-artifact@v4
+        uses: actions/download-artifact@v8
         with:
-          name: stig-manager-standalone-macos-${{ matrix.arch }}
+          name: stig-manager-standalone-macos-${{ matrix.arch }}.tar.gz
 
       - name: Smoke test bundle
         run: |
@@ -192,10 +194,12 @@ jobs:
     needs: build-standalone-linux
     runs-on: windows-latest
     steps:
+      # skip-decompress keeps the zip intact so the test extracts it the way a user would
       - name: Download Windows bundle
-        uses: actions/download-artifact@v4
+        uses: actions/download-artifact@v8
         with:
-          name: stig-manager-standalone-win-x64
+          name: stig-manager-standalone-win-x64.zip
+          skip-decompress: true
 
       - name: Smoke test bundle
         shell: powershell
